@@ -1,5 +1,13 @@
 # v0.4.0-beta test report
 
+## v0.4.1-beta candidate and Release verification
+
+- Built the versioned candidate from the public source tree. All four CTest suites and the portable foobar2000 integration stages passed.
+- At 100% and 150% Windows DPI, the isolated native foobox test verified the playlist-manager boundary, panel bottom, maximum-list width, sequential resizing, maximize/restore, temporary hide and recovery, palette refresh, scroll retention, multiselect, folder drop to a specific playlist, and playback.
+- 125% and 200% are covered by the JS scaling regression test. Native Windows monitors at those scale factors were unavailable in the current display setup.
+- A second display at 150% was connected. Moving the same window from the 100% monitor to the 150% monitor and back, including maximize/restore on both, passed. The imported target-list drop also passed on the 150% display.
+- GitHub Actions run 51040397953 passed on commit 1d8e41d and uploaded `foo_quark-v0.4.1-beta-x64`. The artifact remains a workflow artifact until its source commit is pushed; the existing v0.4.0 release asset was not modified.
+
 ## v0.4.1-beta resize candidate
 
 - Reproduced the old dock remaining visible at its previous dimensions after a short client area was rejected. The old script also skipped native placement when only the rounded dock key matched.
