@@ -14,14 +14,67 @@ function Get-Archive([string]$Uri, [string]$Path, [string]$Sha256) {
     }
 }
 
+function Find-SevenZip {
+    foreach ($name in @('7z.exe', '7za.exe')) {
+        $command = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue
+        if ($command) { return $command.Source }
+    }
+    foreach ($directory in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (!$directory) { continue }
+        $installed = Join-Path $directory '7-Zip/7z.exe'
+        if (Test-Path -LiteralPath $installed -PathType Leaf) { return $installed }
+    }
+    $portable = Join-Path $localDir '7zip/official/7z.exe'
+    if (Test-Path -LiteralPath $portable -PathType Leaf) { return $portable }
+}
+
 $sdkDir = Join-Path $localDir 'sdk-2026-12-03'
 $sdkArchive = Join-Path $localDir 'SDK-2026-12-03.7z'
-if (!(Test-Path -LiteralPath (Join-Path $sdkDir 'foobar2000/SDK/foobar2000_SDK.vcxproj'))) {
+$sdkFiles = @('foobar2000/SDK/foobar2000_SDK.vcxproj', 'foobar2000/SDK/foobar2000.h',
+    'foobar2000/shared/shared-x64.lib', 'pfc/pfc.vcxproj',
+    'foobar2000/foobar2000_component_client/component_client.cpp')
+if ($sdkFiles | Where-Object { !(Test-Path -LiteralPath (Join-Path $sdkDir $_) -PathType Leaf) }) {
     Get-Archive 'https://www.foobar2000.org/downloads/SDK-2026-12-03.7z' $sdkArchive `
         '76C028CA824EF3FFD8F1339EA98C9CCEEBFCE7F47AA5416AE0CDEE7277E26150'
-    New-Item -ItemType Directory -Path $sdkDir -Force | Out-Null
-    & tar.exe -xf $sdkArchive -C $sdkDir
-    if ($LASTEXITCODE -ne 0) { throw 'Could not unpack foobar2000 SDK' }
+
+    # Extract into a fresh directory so a failed tool cannot leave a usable-looking SDK.
+    $staging = Join-Path $localDir ('sdk-extract-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $staging | Out-Null
+    try {
+        $sevenZip = Find-SevenZip
+        if ($sevenZip) {
+            Write-Output "Extracting foobar2000 SDK with 7-Zip"
+            & $sevenZip x -y "-o$staging" $sdkArchive | Out-Host
+        } else {
+            $tar = Get-Command tar.exe -CommandType Application -ErrorAction SilentlyContinue
+            if (!$tar) { throw 'Install 7-Zip or add 7z.exe to PATH to extract the foobar2000 SDK.' }
+            & $tar.Source -xf $sdkArchive -C $staging | Out-Host
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Could not unpack the foobar2000 SDK. Install 7-Zip with LZMA support or add its 7z.exe to PATH.'
+        }
+        foreach ($file in $sdkFiles) {
+            if (!(Test-Path -LiteralPath (Join-Path $staging $file) -PathType Leaf)) {
+                throw "The extracted foobar2000 SDK is incomplete (missing $file)."
+            }
+        }
+        if (Test-Path -LiteralPath $sdkDir) {
+            New-Item -ItemType Directory -Path $sdkDir -Force | Out-Null
+            Get-ChildItem -LiteralPath $staging -Force |
+                Copy-Item -Destination $sdkDir -Recurse -Force
+        } else {
+            [IO.Directory]::Move($staging, $sdkDir)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $staging) {
+            $resolvedStage = (Resolve-Path -LiteralPath $staging).Path
+            $resolvedLocal = (Resolve-Path -LiteralPath $localDir).Path
+            if ((Split-Path -Parent $resolvedStage) -eq $resolvedLocal -and
+                (Split-Path -Leaf $resolvedStage) -like 'sdk-extract-*') {
+                Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+            }
+        }
+    }
 }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem

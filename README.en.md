@@ -64,14 +64,14 @@ Pinned foobar2000 SDK, SQLite and nlohmann/json build inputs are obtained by scr
 
 ## Build and tests
 
-Install Visual Studio 2022 C++ x64 tools, Windows SDK, CMake 3.24+, Ninja, Node.js 24 and Python 3.11+. From an x64 Native Tools shell run:
+Install Visual Studio 2022 C++ x64 tools, Windows SDK, CMake 3.24+, Ninja, 7-Zip, Node.js 24 and Python 3.11+. From an x64 Native Tools shell run:
 
     .\scripts\build.ps1 -Test
     node .\tests\foobox_manager_test.cjs
     node .\tests\foobox_playlist_test.cjs
     node .\tests\foobox_cache_test.cjs
 
-The portable-player integration test additionally uses FFmpeg and downloads the official foobar2000 portable payload at test time.
+The setup script prefers 7-Zip from PATH or its standard Windows installation directory to extract the checksum-verified SDK. The portable-player integration test additionally uses FFmpeg and downloads the official foobar2000 portable payload at test time.
 
 ## Verified scope and limitations
 

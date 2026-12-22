@@ -38,11 +38,11 @@
                               ↕
                     SQLite / DPAPI / 可选 JSplitter 适配
 
-准备 VS 2022 x64 C++ 工具、Windows SDK、CMake 3.24+ 和 Ninja，在 x64 Native Tools 环境运行以下命令。
+准备 VS 2022 x64 C++ 工具、Windows SDK、CMake 3.24+、Ninja 和 7-Zip，在 x64 Native Tools 环境运行以下命令。
 
     .\scripts\build.ps1 -Test
 
-安装包输出到 dist/。脚本按固定哈希下载 SDK、SQLite 和 nlohmann/json。Node.js 可运行 foobox 脚本测试。FFmpeg 和 7-Zip 用于独立宿主测试。[英文构建步骤](README.en.md) · [测试报告](docs/TEST_REPORT.md)
+安装包输出到 dist/。脚本按固定哈希下载 SDK、SQLite 和 nlohmann/json。SDK 优先由 7-Zip 解压，支持系统默认安装路径或 PATH 中的 7z.exe。Node.js 可运行 foobox 脚本测试。独立宿主测试还需要 FFmpeg。[英文构建步骤](README.en.md) · [测试报告](docs/TEST_REPORT.md)
 
 ## 兼容范围与声明
 
