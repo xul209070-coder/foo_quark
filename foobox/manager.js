@@ -322,6 +322,7 @@
     };
     on_notify_data = function (name, data) {
         if (name === "foo_quark.workspace.request" && data) { data.mode = workspace.mode; return; }
+        if (name === "foo_quark.browser.manager" && data) { data.hwnd = window.ID; return; }
         original.notify(name, data);
     };
     on_playlist_switch = function () {

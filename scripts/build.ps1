@@ -107,7 +107,7 @@ if ($NoPackage -or $Configuration -ne 'Release') {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
-$package = Join-Path $dist 'foo_quark-v0.4.0-beta.fb2k-component'
+$package = Join-Path $dist 'foo_quark-v0.4.1-beta.fb2k-component'
 $temporary = Join-Path $dist ('.foo_quark-' + [guid]::NewGuid().ToString('N') + '.tmp')
 try {
     $zip = [System.IO.Compression.ZipFile]::Open($temporary, [System.IO.Compression.ZipArchiveMode]::Create)

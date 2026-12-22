@@ -4,7 +4,8 @@
     try { panel = window.GetPanel("jsspm"); } catch (error) { return; }
     if (!panel || !FooQuarkWorkspace) return;
     var open = false;
-    var applied = "";
+    var applied = false;
+    var resizeTimer = null;
     var savedRatio = 0;
     var originalSize = on_size;
     var originalPaint = on_paint;
@@ -13,6 +14,7 @@
     var originalNotify = on_notify_data;
     var originalColours = on_colours_changed;
     var originalFont = on_font_changed;
+    var originalUnload = typeof on_script_unload === "function" ? on_script_unload : null;
     var album = null;
     var paletteKey = "";
 
@@ -39,32 +41,52 @@
         }
     }
 
+    function hideDock() {
+        if (applied) FooQuarkWorkspace.command("hide_browser", {hwnd: window.ID});
+        applied = false;
+        paletteKey = "";
+    }
+
     function layout() {
-        if (!open || !ww || !wh) return;
+        if (!open) return;
+        ww = window.Width;
+        wh = window.Height;
         var width = Math.min(Math.max(z(225), Math.round(ww * 0.26)), ww - z(360), z(380));
-        if (width < z(150)) {
-            if (applied) FooQuarkWorkspace.command("hide_browser", {hwnd: window.ID});
-            applied = "";
+        if (width < z(150) || wh < z(105)) {
+            hideDock();
             leftratio = savedRatio;
             originalSize();
             return;
         }
         var left = Math.round((ww - width - 4) * (savedRatio || 0.3));
         left = Math.max(z(120), Math.min(left, ww - width - z(180)));
-        var key = width + "/" + wh;
-        if (key !== applied) {
-            var result = FooQuarkWorkspace.command("dock_browser", {hwnd: window.ID, width: width, height: wh});
-            if (result.error) {
-                fb.ShowPopupMessage(result.error, "夸克网盘");
-                open = false;
-                return;
-            }
-            applied = key;
-            paletteKey = "";
-        }
-        syncPalette();
         PLeft.Move(width + 2, 0, left, wh);
         PRight.Move(width + left + 4, 0, ww - width - left - 4, wh);
+        // Reassert the HWND rectangle even when the rounded width did not change.
+        var manager = {};
+        window.NotifyOthers("foo_quark.browser.manager", manager);
+        var result = FooQuarkWorkspace.command("dock_browser", {
+            hwnd: window.ID, width: width, height: wh, viewport_width: ww, manager_hwnd: manager.hwnd || 0
+        });
+        if (result.error) {
+            hideDock();
+            leftratio = savedRatio;
+            originalSize();
+            return;
+        }
+        applied = true;
+        syncPalette();
+    }
+
+    function scheduleLayout() {
+        if (resizeTimer !== null) return;
+        // Let the host finish resizing its JSplitter children before moving the native sibling.
+        resizeTimer = window.SetTimeout(function () {
+            resizeTimer = null;
+            if (!open) return;
+            layout();
+            window.Repaint();
+        }, 0);
     }
 
     on_notify_data = function (name, value) {
@@ -79,13 +101,15 @@
         FooQuarkWorkspace.refresh();
         if (!FooQuarkWorkspace.enabled) return;
         open = !open;
-        if (open) savedRatio = leftratio;
-        else {
-            FooQuarkWorkspace.command("hide_browser", {hwnd: window.ID});
-            applied = "";
-            leftratio = savedRatio;
+        if (open) {
+            savedRatio = leftratio;
+            scheduleLayout();
         }
-        on_size();
+        else {
+            hideDock();
+            leftratio = savedRatio;
+            originalSize();
+        }
         window.Repaint();
     };
     on_colours_changed = function () {
@@ -94,26 +118,29 @@
     };
     on_font_changed = function () {
         originalFont();
-        syncPalette();
+        if (open) scheduleLayout();
     };
     on_size = function () {
         if (!open) return originalSize();
-        ww = window.Width;
-        wh = window.Height;
-        layout();
+        scheduleLayout();
+    };
+    on_script_unload = function () {
+        if (resizeTimer !== null) window.ClearTimeout(resizeTimer);
+        if (originalUnload) originalUnload();
     };
     on_paint = function (gr) {
         if (!open || !applied) return originalPaint(gr);
-        gr.FillSolidRect(0, 0, ww, wh, g_color_background);
+        gr.FillSolidRect(0, 0, window.Width, window.Height, g_color_background);
         gr.DrawLine(PLeft.X - 1, 0, PLeft.X - 1, wh, 1, c_line);
         gr.DrawLine(PLeft.X + PLeft.Width + 1, 0, PLeft.X + PLeft.Width + 1, wh, 1, c_line);
     };
     on_mouse_move = function (x, y) {
         if (!open || !applied) return originalMove(x, y);
         var width = PLeft.X - 2;
-        if (sp_drag && x > width + z(120) && x < ww - z(180)) {
-            savedRatio = (x - width - 2) / (ww - width - 4);
-            layout();
+        var available = ww - width - 4;
+        if (sp_drag && available > 0 && x > width + z(120) && x < ww - z(180)) {
+            savedRatio = (x - width - 2) / available;
+            scheduleLayout();
         }
         window.SetCursor(32644);
     };

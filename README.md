@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [更新日志](CHANGELOG.md) · [已知限制](docs/KNOWN_LIMITATIONS.md)
 
-**foo_quark v0.4.0-beta** 是 Windows 上的原生 foobar2000 夸克网盘组件。它把云端音乐原始字节直接交给 foobar2000 的解码器，通过独立 SQLite 资料库保存云端歌单。
+**foo_quark** 是 Windows 上的原生 foobar2000 夸克网盘组件。它把云端音乐原始字节直接交给 foobar2000 的解码器，通过独立 SQLite 资料库保存云端歌单。
 
 - 支持浏览目录、多选和递归导入、原文件直连、随机读取和跳转。
 - 使用 Windows DPAPI 保存 Cookie。云端歌单、曲序、评分、历史和 CUE 映射可持久化。
@@ -18,7 +18,7 @@
 ## 安装独立组件
 
 1. 使用 Windows x64 与 foobar2000 **2.25.8 x64**。使用当前宿主的音频解码组件。
-2. 在 foobar2000 的「参数选项 → 组件」安装 Release 提供的 foo_quark-v0.4.0-beta.fb2k-component，应用后重启。
+2. 在 foobar2000 的「参数选项 → 组件」安装对应版本的 foo_quark .fb2k-component，应用后重启。
 3. 在「视图 → 音乐来源 → 浏览夸克网盘」进入设置，输入自己的夸克 Cookie 并检测登录。也可在 Default UI 布局编辑模式添加「夸克网盘浏览」元素。
 4. 浏览文件夹，选择文件或目录，右键加入当前或指定的歌单。删除歌单条目只会移除引用。
 

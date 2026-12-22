@@ -1,6 +1,6 @@
 #include "component.h"
 
-DECLARE_COMPONENT_VERSION("夸克网盘音乐 / Quark Drive", "0.4.0-beta", "foo_quark — 夸克音乐工作区与音乐资料库")
+DECLARE_COMPONENT_VERSION("夸克网盘音乐 / Quark Drive", "0.4.1-beta", "foo_quark — 夸克音乐工作区与音乐资料库")
 VALIDATE_COMPONENT_FILENAME("foo_quark.dll")
 
 // Installer compatibility check. Older DLLs have no v5 export.

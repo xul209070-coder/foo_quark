@@ -4,7 +4,7 @@
 
 namespace foo_quark {
 
-void dock_browser(HWND parent, int width, int height);
+void dock_browser(HWND parent, int width, int viewport_width, HWND manager);
 void undock_browser(HWND parent);
 void theme_browser(HWND parent, COLORREF background, COLORREF text, COLORREF accent,
     COLORREF selected, std::string_view font, int points);

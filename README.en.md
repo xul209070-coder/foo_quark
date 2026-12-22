@@ -1,4 +1,4 @@
-# foo_quark 0.4.0-beta
+# foo_quark
 
 **foo_quark** is a native foobar2000 component for Quark Drive. It plays original cloud files through stable quark:// locations, HTTP Range reads and host decoder components. Quark playlists and metadata are maintained in a separate SQLite library.
 
@@ -30,7 +30,7 @@ These screenshots use synthetic files in a portable foobar2000 test profile.
 
 ## Native component installation
 
-1. Download foo_quark-v0.4.0-beta.fb2k-component from the GitHub Release.
+1. Download the versioned foo_quark .fb2k-component from the GitHub Release.
 2. Install it with foobar2000's component manager and restart foobar2000.
 3. In Default UI Layout Editing Mode, add the **Quark Drive Browser** UI element.
 4. Open View → Music Source → Browse Quark Drive, enter your own Quark cookie in account settings, and verify the login.
@@ -70,6 +70,7 @@ Install Visual Studio 2022 C++ x64 tools, Windows SDK, CMake 3.24+, Ninja, 7-Zip
     node .\tests\foobox_manager_test.cjs
     node .\tests\foobox_playlist_test.cjs
     node .\tests\foobox_cache_test.cjs
+    node .\tests\foobox_browser_dock_test.cjs
 
 The setup script prefers 7-Zip from PATH or its standard Windows installation directory to extract the checksum-verified SDK. The portable-player integration test additionally uses FFmpeg and downloads the official foobar2000 portable payload at test time.
 

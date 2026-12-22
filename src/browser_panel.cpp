@@ -25,6 +25,8 @@ constexpr GUID accounts_command = {0xfa18d1b2,0x35de,0x4eef,{0xb2,0x06,0x87,0x05
 constexpr wchar_t browser_class[] = L"FooQuarkBrowserPanel";
 constexpr UINT_PTR list_subclass = 1;
 constexpr UINT_PTR header_subclass = 2;
+// The SDK's Windows target predates this per-monitor DPI message declaration.
+constexpr UINT dpi_changed_after_parent = 0x02e3;
 enum Control { up = 10, refresh_dir, account, breadcrumb, directory_list, status };
 enum Action { add_current = 100, play_current, refresh_menu, select_all, deselect, open_folder, target_first = 1000 };
 
@@ -222,8 +224,9 @@ public:
         if (!RegisterClassW(&definition) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
             throw std::runtime_error("无法注册夸克网盘面板。");
         }
+        const DWORD style = WS_CHILD | WS_CLIPCHILDREN | (is_docked() ? 0 : WS_VISIBLE);
         if (!CreateWindowExW(WS_EX_CONTROLPARENT, browser_class, L"夸克网盘浏览",
-            WS_CHILD | WS_CLIPCHILDREN | WS_VISIBLE, 0, 0, 0, 0, parent, nullptr, definition.hInstance, this)) {
+            style, 0, 0, 0, 0, parent, nullptr, definition.hInstance, this)) {
             throw std::runtime_error("无法打开夸克网盘面板。");
         }
     }
@@ -245,22 +248,9 @@ public:
 
     void theme(COLORREF background, COLORREF text, COLORREF accent, COLORREF selected,
         std::string_view face, int points) {
-        const auto font_height = -MulDiv(points, window_dpi(window_), 72);
-        if (!dock_font_ || font_face_ != face || font_height_ != font_height) {
-            std::wstring name = wide(face);
-            const HFONT replacement = CreateFontW(font_height, 0, 0, 0, FW_NORMAL,
-                FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY, DEFAULT_PITCH, name.c_str());
-            if (replacement) {
-                for (auto item = GetWindow(window_, GW_CHILD); item; item = GetWindow(item, GW_HWNDNEXT))
-                    SendMessageW(item, WM_SETFONT, reinterpret_cast<WPARAM>(replacement), FALSE);
-                SendMessageW(ListView_GetHeader(list_), WM_SETFONT, reinterpret_cast<WPARAM>(replacement), FALSE);
-                if (dock_font_) DeleteObject(dock_font_);
-                dock_font_ = replacement;
-                font_face_ = face;
-                font_height_ = font_height;
-            }
-        }
+        font_face_ = face;
+        font_points_ = points;
+        apply_dock_font();
         const bool update_system_theme = !dock_brush_ ||
             (luminance(background_) < 0.179) != (luminance(background) < 0.179);
         background_ = background;
@@ -277,10 +267,31 @@ public:
             const auto* system = luminance(background_) < 0.179 ? L"DarkMode_Explorer" : L"Explorer";
             SetWindowTheme(list_, system, nullptr);
         }
+        layout();
         RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     }
 
 private:
+    void apply_dock_font() {
+        if (!font_points_) return;
+        const auto font_height = -MulDiv(font_points_, window_dpi(window_), 72);
+        if (!dock_font_ || applied_font_face_ != font_face_ || font_height_ != font_height) {
+            const auto name = wide(font_face_);
+            const HFONT replacement = CreateFontW(font_height, 0, 0, 0, FW_NORMAL,
+                FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH, name.c_str());
+            if (replacement) {
+                for (auto item = GetWindow(window_, GW_CHILD); item; item = GetWindow(item, GW_HWNDNEXT))
+                    SendMessageW(item, WM_SETFONT, reinterpret_cast<WPARAM>(replacement), FALSE);
+                SendMessageW(ListView_GetHeader(list_), WM_SETFONT, reinterpret_cast<WPARAM>(replacement), FALSE);
+                if (dock_font_) DeleteObject(dock_font_);
+                dock_font_ = replacement;
+                applied_font_face_ = font_face_;
+                font_height_ = font_height;
+            }
+        }
+    }
+
     struct AsyncResult {
         std::vector<quark::File> files;
         std::wstring status;
@@ -506,24 +517,72 @@ private:
         if (focused) DrawFocusRect(item.hDC, &box);
     }
 
-    void layout(int width, int height) {
+    void resize_columns() {
+        RECT area{};
+        if (!GetClientRect(list_, &area)) return;
+        const auto dpi = window_dpi(window_);
+        const int width = area.right;
+        int format = MulDiv(48, dpi, 96);
+        int size = MulDiv(61, dpi, 96);
+        if (const auto dc = GetDC(list_)) {
+            const auto font = reinterpret_cast<HFONT>(SendMessageW(list_, WM_GETFONT, 0, 0));
+            const auto previous = font ? SelectObject(dc, font) : nullptr;
+            SIZE text{};
+            if (GetTextExtentPoint32W(dc, L"文件夹", 3, &text))
+                format = (std::max)(format, static_cast<int>(text.cx) + MulDiv(12, dpi, 96));
+            if (GetTextExtentPoint32W(dc, L"999.9 MB", 8, &text))
+                size = (std::max)(size, static_cast<int>(text.cx) + MulDiv(12, dpi, 96));
+            if (previous) SelectObject(dc, previous);
+            ReleaseDC(list_, dc);
+        }
+        const int details_budget = width - width / 3;
+        if (format + size > details_budget) {
+            format = MulDiv(format, details_budget, format + size);
+            size = details_budget - format;
+        }
+        const int columns[] = {width - format - size, format, size};
+        // Shrink first to avoid briefly introducing a horizontal scrollbar.
+        for (int i = 0; i < 3; ++i)
+            if (columns[i] < ListView_GetColumnWidth(list_, i)) ListView_SetColumnWidth(list_, i, columns[i]);
+        for (int i = 0; i < 3; ++i)
+            if (columns[i] > ListView_GetColumnWidth(list_, i)) ListView_SetColumnWidth(list_, i, columns[i]);
+    }
+
+    void layout() {
+        RECT area{};
+        if (!list_ || !GetClientRect(window_, &area)) return;
+        const int width = area.right, height = area.bottom;
+        if (width == 0 || height == 0) return;
+        const int top = ListView_GetTopIndex(list_);
+        if (top != last_top_) preferred_top_ = top;
+        apply_dock_font();
         const int dpi = window_dpi(window_);
         const auto z = [&](int px) { return MulDiv(px, dpi, 96); };
         const auto move = [&](int id, int x, int y, int w, int h) {
-            MoveWindow(GetDlgItem(window_, id), x, y, (std::max)(0, w), (std::max)(0, h), TRUE);
+            SetWindowPos(GetDlgItem(window_, id), nullptr, x, y, (std::max)(0, w), (std::max)(0, h),
+                SWP_NOZORDER | SWP_NOACTIVATE);
         };
-        if (!list_) return;
-        move(up, z(6), z(5), z(61), z(25));
-        move(refresh_dir, z(72), z(5), z(54), z(25));
-        move(account, z(131), z(5), z(54), z(25));
-        move(breadcrumb, z(7), z(36), width - z(14), z(20));
-        move(directory_list, z(5), z(57), width - z(10), height - z(82));
-        move(status, z(7), height - z(22), width - z(14), z(20));
-        RECT list_area{};
-        GetClientRect(list_, &list_area);
-        ListView_SetColumnWidth(list_, 0, (std::max)(z(66), static_cast<int>(list_area.right) - z(48) - z(61)));
-        ListView_SetColumnWidth(list_, 1, z(48));
-        ListView_SetColumnWidth(list_, 2, z(61));
+        const int gutter = (std::min)(z(5), width / 8);
+        const int status_y = (std::max)(0, height - z(22));
+        const int top_y = (std::min)(z(5), status_y);
+        const int button_h = (std::min)(z(25), status_y - top_y);
+        const int buttons = (std::max)(0, width - gutter * 4);
+        const int up_width = (std::min)(z(61), buttons / 3);
+        const int button_width = (std::min)(z(54), (buttons - up_width) / 2);
+        move(up, gutter, top_y, up_width, button_h);
+        move(refresh_dir, gutter * 2 + up_width, top_y, button_width, button_h);
+        move(account, gutter * 3 + up_width + button_width, top_y, button_width, button_h);
+        const int breadcrumb_y = (std::min)(z(36), status_y);
+        move(breadcrumb, gutter, breadcrumb_y, width - 2 * gutter, (std::min)(z(20), status_y - breadcrumb_y));
+        const int list_y = (std::min)(z(57), status_y);
+        move(directory_list, gutter, list_y, width - 2 * gutter, status_y - list_y);
+        move(status, gutter, status_y, width - 2 * gutter, (std::min)(z(20), height - status_y));
+        resize_columns();
+        const int current = ListView_GetTopIndex(list_);
+        RECT row{};
+        if (current != preferred_top_ && ListView_GetItemRect(list_, current, &row, LVIR_BOUNDS))
+            ListView_Scroll(list_, 0, (preferred_top_ - current) * (row.bottom - row.top));
+        last_top_ = ListView_GetTopIndex(list_);
     }
 
     void load(std::vector<Folder> folders) {
@@ -562,6 +621,7 @@ private:
 
     void populate() {
         hot_row_ = -1;
+        preferred_top_ = last_top_ = 0;
         SendMessageW(list_, WM_SETREDRAW, FALSE, 0);
         ListView_DeleteAllItems(list_);
         for (std::size_t row = 0; row < files_.size(); ++row) {
@@ -572,7 +632,9 @@ private:
                 format = wide(file.name.substr(file.name.rfind('.') + 1));
                 CharUpperBuffW(format.data(), static_cast<DWORD>(format.size()));
                 wchar_t value[32]{};
-                if (file.size >= 1024 * 1024) swprintf_s(value, L"%.1f MB", static_cast<double>(file.size) / (1024 * 1024));
+                if (file.size >= 1024ull * 1024 * 1024)
+                    swprintf_s(value, L"%.1f GB", static_cast<double>(file.size) / (1024ull * 1024 * 1024));
+                else if (file.size >= 1024 * 1024) swprintf_s(value, L"%.1f MB", static_cast<double>(file.size) / (1024 * 1024));
                 else swprintf_s(value, L"%.1f KB", static_cast<double>(file.size) / 1024);
                 size = value;
             }
@@ -585,6 +647,7 @@ private:
             ListView_SetItemText(list_, item.iItem, 2, size.data());
         }
         SendMessageW(list_, WM_SETREDRAW, TRUE, 0);
+        resize_columns();
         InvalidateRect(list_, nullptr, TRUE);
         std::wstring title;
         for (const auto& folder : folders_) {
@@ -819,7 +882,10 @@ private:
     LRESULT message(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         switch (msg) {
         case WM_CREATE: create(); return 0;
-        case WM_SIZE: layout(LOWORD(lp), HIWORD(lp)); return 0;
+        case WM_SIZE:
+        case dpi_changed_after_parent:
+            layout();
+            return 0;
         case WM_APP + 1: load(folders_); return 0;
         case WM_COMMAND:
             if (LOWORD(wp) == up) back();
@@ -883,7 +949,10 @@ private:
     HBRUSH dock_brush_ = nullptr;
     HFONT dock_font_ = nullptr;
     std::string font_face_;
+    std::string applied_font_face_;
+    int font_points_ = 0;
     int font_height_ = 0;
+    int preferred_top_ = 0, last_top_ = 0;
     int hot_row_ = -1;
     bool busy_ = false;
     bool dragging_ = false;
@@ -926,14 +995,35 @@ static service_factory_single_t<BrowserElement> browser_element;
 
 } // namespace
 
-void dock_browser(HWND parent, int width, int height) {
+void dock_browser(HWND parent, int width, int viewport_width, HWND manager) {
     if (!IsWindow(parent) || !IsChild(core_api::get_main_window(), parent) ||
         GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId() ||
-        width < 100 || height < 80 || width > 4096 || height > 8192) {
+        width <= 0) {
         throw std::runtime_error("夸克网盘面板的位置无效。");
     }
+    RECT client{};
+    if (!GetClientRect(parent, &client) || client.right <= 0 || client.bottom <= 0) {
+        undock_browser(parent);
+        return;
+    }
+    const int x_max = client.right;
+    const int projected = viewport_width > 0 ? MulDiv(width, x_max, viewport_width) : width;
+    int pane_width = std::clamp(projected, 1, x_max);
+    // Measure the actual boundary even if JSplitter and HWND coordinates are scaled differently.
+    RECT manager_rect{};
+    if (IsChild(parent, manager) && IsWindowVisible(manager) && GetWindowRect(manager, &manager_rect)) {
+        POINT left{manager_rect.left, manager_rect.top};
+        if (ScreenToClient(parent, &left) && left.x > 2 && left.x <= x_max) {
+            const int gutter = viewport_width > 0 ? (std::max)(1, MulDiv(2, x_max, viewport_width)) : 2;
+            pane_width = (std::max)(1, static_cast<int>(left.x) - gutter);
+        }
+    }
     if (!docked || !docked->window() || docked->parent() != parent) docked = std::make_unique<Browser>(parent);
-    SetWindowPos(docked->window(), HWND_TOP, 0, 0, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (!SetWindowPos(docked->window(), HWND_TOP, 0, 0, pane_width,
+            client.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+        undock_browser(parent);
+        throw std::runtime_error("无法调整夸克网盘面板大小。");
+    }
 }
 
 void undock_browser(HWND parent) {

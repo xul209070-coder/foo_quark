@@ -285,8 +285,8 @@ public:
         selected_.clear();
         error_.clear();
         try {
-            flush();
             const auto op = request.value("op", std::string{});
+            if (op != "dock_browser" && op != "hide_browser" && op != "theme_browser") flush();
             const auto resolve = [&](const std::string& guid) {
                 const auto match = std::find_if(hosts_.begin(), hosts_.end(), [&](const auto& host) { return host.guid == guid && host.id > 0; });
                 if (match == hosts_.end()) throw std::runtime_error("所选播放列表已不存在。");
@@ -299,7 +299,8 @@ public:
             } else if (op == "dock_browser" || op == "hide_browser") {
                 auto parent = reinterpret_cast<HWND>(request.at("hwnd").get<std::uintptr_t>());
                 if (op == "hide_browser") undock_browser(parent);
-                else dock_browser(parent, request.at("width").get<int>(), request.at("height").get<int>());
+                else dock_browser(parent, request.at("width").get<int>(), request.value("viewport_width", 0),
+                    reinterpret_cast<HWND>(request.value("manager_hwnd", std::uintptr_t{})));
             } else if (op == "theme_browser") {
                 const auto parent = reinterpret_cast<HWND>(request.at("hwnd").get<std::uintptr_t>());
                 const auto color = [&](const char* key) {

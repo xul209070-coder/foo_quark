@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.1-beta (candidate)
+
+- Resize the foobox browser after JSplitter finishes laying out its children, using the playlist manager's native edge and the parent client height.
+- Temporarily hide the dock at sizes that cannot accommodate it, then restore it with the same browser state.
+- Refit native controls and list columns after size or DPI changes.
+
 ## v0.4.0-beta
 
 - Native Quark original-file streaming through foobar2000 and a persistent SQLite workspace.
