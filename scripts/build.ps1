@@ -55,7 +55,7 @@ try {
     }
 
     if (!$CMakePath) {
-        $cmakeCommand = Get-Command cmake.exe -ErrorAction SilentlyContinue
+        $cmakeCommand = Get-Command cmake.exe -CommandType Application -TotalCount 1 -ErrorAction SilentlyContinue
         if ($cmakeCommand) {
             $CMakePath = $cmakeCommand.Source
         } else {
@@ -78,7 +78,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Compilation or linking failed.' }
     if ($Test) {
         $ctest = Join-Path (Split-Path -Parent $CMakePath) 'ctest.exe'
-        if (!(Test-Path -LiteralPath $ctest)) { $ctest = (Get-Command ctest.exe -ErrorAction Stop).Source }
+        if (!(Test-Path -LiteralPath $ctest)) {
+            $ctest = (Get-Command ctest.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
+        }
         & $ctest --test-dir $build --output-on-failure --no-tests=error
         if ($LASTEXITCODE -ne 0) { throw 'CTest failed.' }
     }

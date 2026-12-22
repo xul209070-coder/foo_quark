@@ -16,7 +16,7 @@ function Get-Archive([string]$Uri, [string]$Path, [string]$Sha256) {
 
 function Find-SevenZip {
     foreach ($name in @('7z.exe', '7za.exe')) {
-        $command = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue
+        $command = Get-Command $name -CommandType Application -TotalCount 1 -ErrorAction SilentlyContinue
         if ($command) { return $command.Source }
     }
     foreach ($directory in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
@@ -46,7 +46,7 @@ if ($sdkFiles | Where-Object { !(Test-Path -LiteralPath (Join-Path $sdkDir $_) -
             Write-Output "Extracting foobar2000 SDK with 7-Zip"
             & $sevenZip x -y "-o$staging" $sdkArchive | Out-Host
         } else {
-            $tar = Get-Command tar.exe -CommandType Application -ErrorAction SilentlyContinue
+            $tar = Get-Command tar.exe -CommandType Application -TotalCount 1 -ErrorAction SilentlyContinue
             if (!$tar) { throw 'Install 7-Zip or add 7z.exe to PATH to extract the foobar2000 SDK.' }
             & $tar.Source -xf $sdkArchive -C $staging | Out-Host
         }
