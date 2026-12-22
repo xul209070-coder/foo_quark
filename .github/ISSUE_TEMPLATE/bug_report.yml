@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible foo_quark issue without sharing account secrets
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Never include cookies, signed download URLs, private file IDs, credentials, account names or full logs containing personal paths."
+  - type: input
+    id: component_version
+    attributes:
+      label: foo_quark version and architecture
+      placeholder: 0.4.0-beta, x64
+    validations:
+      required: true
+  - type: input
+    id: player_version
+    attributes:
+      label: foobar2000 version and architecture
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+    validations:
+      required: true
+  - type: textarea
+    id: format
+    attributes:
+      label: File format and non-sensitive technical details
+      description: Codec, sample rate, channels and bit depth. Omit filenames and account data.
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed credentials, signed URLs, private IDs and personal paths.
+          required: true

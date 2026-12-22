@@ -1,0 +1,13 @@
+Copyright (c) 2026 foo_quark contributors.
+
+Original foo_quark source is licensed under GPL-3.0-only. As an additional
+permission under GPLv3 section 7, the foo_quark copyright holders permit
+linking the original native foo_quark component with the official foobar2000
+SDK and loading it as a component in the foobar2000 player, and conveying the
+resulting component under the GPL and this permission. This permission does
+not grant rights to convey the foobar2000 player. It applies only to code for
+which the foo_quark contributors hold copyright.
+
+The optional foobox adapter is supplied as source and local patch scripts.
+Upstream copyrights and terms applicable to foobox scripts remain in force.
+Refer to THIRD_PARTY_NOTICES.md for the dependency notices.

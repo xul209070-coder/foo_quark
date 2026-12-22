@@ -1,0 +1,45 @@
+name: Windows x64 release build
+
+on:
+  push:
+    tags: ["v0.4.0-beta"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build Release, run CTest and package the x64 component
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio x64 tools not found' }
+          Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          ./scripts/build.ps1 -Configuration Release -Test
+      - name: Test foobox adapters and cache visualization
+        shell: pwsh
+        run: |
+          node ./tests/foobox_manager_test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node ./tests/foobox_playlist_test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node ./tests/foobox_cache_test.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foo_quark-v0.4.0-beta-x64
+          path: dist/foo_quark-v0.4.0-beta.fb2k-component
+          if-no-files-found: error
+

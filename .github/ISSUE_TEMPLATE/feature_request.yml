@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a feature or improvement
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Compatibility
+      options:
+        - label: I understand support depends on foobar2000 SDK and installed host decoders.
