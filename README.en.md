@@ -1,5 +1,7 @@
 # foo_quark
 
+**v0.4.6-beta** · Windows x64 · [Downloads and release notes](https://github.com/xul209070-coder/foo_quark/releases/tag/v0.4.6-beta) · [中文](README.md) · [Changelog](CHANGELOG.md)
+
 **foo_quark** is a native foobar2000 component for Quark Drive. It plays original cloud files through stable quark:// locations, HTTP Range reads and host decoder components. Quark playlists and metadata are maintained in a separate SQLite library.
 
 ## Highlights
@@ -9,6 +11,8 @@
 - Persistent cloud playlists, ordering, local ratings, favorites, history, and CUE mappings.
 - A native Quark browser with folder navigation, multi-selection, folder imports and playlist-row drag-and-drop in supported foobox profiles.
 - Host-based metadata and artwork reads, bounded process-memory audio cache, and visual resident byte ranges.
+- External CUE subsongs, incremental import recovery, folder artwork scans, and repair of damaged catalog tags using confirmed filenames and directory names.
+- Opt-in concurrent Range downloads with a shared playback and prefetch cache, next-track prefetch, and recovery from stalled ranges.
 - No running AList, WebDAV mount, mpv process, or always-on helper process is required.
 
 ## Screenshots
@@ -30,7 +34,7 @@ These screenshots use synthetic files in a portable foobar2000 test profile.
 
 ## Native component installation
 
-1. Download the versioned foo_quark .fb2k-component from the GitHub Release.
+1. Download `foo_quark-v0.4.6-beta.fb2k-component`. For an existing foobox integration, use the update procedure below to upgrade the component and the scripts together.
 2. Install it with foobar2000's component manager and restart foobar2000.
 3. In Default UI Layout Editing Mode, add the **Quark Drive Browser** UI element.
 4. Open View → Music Source → Browse Quark Drive, enter your own Quark cookie in account settings, and verify the login.
@@ -39,11 +43,11 @@ The component package does not contain foobar2000, a foobox theme, JSplitter, co
 
 ## Optional foobox integration
 
-Create a full backup of a closed player profile first. Install Node.js, close foobar2000, then run the adapter installer from the repository root:
+Use a supported foobox installation with JSplitter, PowerShell 7.4+, and Node.js 24. Download and unpack the matching `foo_quark-v0.4.6-beta-foobox.zip`. Use 7-Zip to extract `x64/foo_quark.dll` from the component package. Close foobar2000, then run this command from the adapter archive root with the actual extracted DLL path.
 
-    .\scripts\install-foobox.ps1 -Profile "$env:APPDATA\foobar2000-v2"
+    .\scripts\install-foobox.ps1 -Profile "$env:APPDATA\foobar2000-v2" -Dll "<extracted folder>\x64\foo_quark.dll"
 
-The installer checks installed foobox script hashes and stops on an unrecognized revision. It patches the existing playlist manager, playlist view, cover/info view, splitter and seek bar. It does not install or replace foobox, JSplitter, Spider Monkey Panel, the player or decoders. Rollback instructions are in docs/ROLLBACK.md.
+For a portable player, back up its profile and pass its actual profile directory. The installer creates a verified full backup for the main profile. It checks foobox script hashes before patching the playlist manager, playlist view, cover/info view, splitters, and seek bar. Use the same command for an existing integration so the DLL and scripts update under one installation receipt. [Rollback instructions](docs/ROLLBACK.md)
 
 ## Usage
 
@@ -51,6 +55,7 @@ The installer checks installed foobox script hashes and stops on an unrecognized
 2. Browse cloud folders, select files or folders, and add them to a selected Quark playlist. In supported foobox layouts, selections can be dragged to a visible playlist row.
 3. Manage cloud playlist names, order, track order and search in the host UI. Removing a playlist entry never deletes the cloud file.
 4. Tags and artwork are read using installed host services. foo_quark does not write tags into remote audio files.
+5. In a Quark playlist, the context menu offers missing artwork scans, artwork refresh, and Chinese tag repair. Repair uses filename and folder text where available and preserves valid tags and playlist order.
 
 ## Architecture
 
@@ -76,7 +81,7 @@ The setup script prefers 7-Zip from PATH or its standard Windows installation di
 
 ## Verified scope and limitations
 
-Read docs/KNOWN_LIMITATIONS.en.md and docs/TEST_REPORT.md. Representative tests use foobar2000 2.25.8 x64 and synthetic HTTP responses. CBR/VBR MP3, M4A/AAC, FLAC, 352.8 kHz PCM WAV and limited external CUE cases are covered. This does not establish compatibility with every decoder, DSP, output device, SACD image, network condition or foobar2000 release.
+Tests cover foobar2000 2.25.8 x64 with representative CBR/VBR MP3, M4A/AAC, FLAC, 352.8 kHz PCM WAV, and external CUE fixtures. The foobox audit includes large-catalog metadata repairs and a native splitter stress test at 150% display scaling. The other documented scaling levels were exercised in script tests. Remote lyric matching, SACD ISO, physical DSD output, peak-hour CDN conditions, cross-monitor DPI changes, and layout performance during a full cold import remain unverified for this release. [Known limitations](docs/KNOWN_LIMITATIONS.en.md) · [Test report](docs/TEST_REPORT.md)
 
 ## Disclaimer
 

@@ -1,4 +1,4 @@
-param([string]$FfmpegPath, [string]$SevenZipPath, [string]$SacdComponent, [string]$AacSource)
+param([string]$FfmpegPath, [string]$SevenZipPath, [string]$SacdComponent, [string]$AacSource, [string]$CueFixerComponent)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -17,6 +17,13 @@ $component = Join-Path $profile 'user-components-x64/foo_quark'
 New-Item -ItemType Directory -Path $component -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'build/release/integration/foo_quark.dll') -Destination $component
 New-Item -ItemType File -Path (Join-Path $profile 'fixture-enable') | Out-Null
+if ($CueFixerComponent) {
+    $module = (Resolve-Path -LiteralPath $CueFixerComponent).Path
+    if ((Split-Path -Leaf $module) -ne 'foo_cuefixer.dll') { throw 'Select the installed x64 foo_cuefixer.dll.' }
+    $cueFixer = Join-Path $profile 'user-components-x64/foo_cuefixer'
+    New-Item -ItemType Directory -Path $cueFixer -Force | Out-Null
+    Copy-Item -LiteralPath $module -Destination $cueFixer
+}
 if ($SacdComponent) {
     $module = (Resolve-Path -LiteralPath $SacdComponent).Path
     if ((Split-Path -Leaf $module) -ne 'foo_input_sacd.dll') { throw 'Select the x64 foo_input_sacd.dll.' }
@@ -29,20 +36,34 @@ $fixture = Join-Path $profile 'fixture.flac'
 $cover = Join-Path $profile 'cover.png'
 & $FfmpegPath -nostdin -loglevel error -y -f lavfi -i 'color=c=teal:s=48x48' -frames:v 1 -threads:v 1 $cover
 if ($LASTEXITCODE -ne 0) { throw 'Could not synthesize the cover fixture.' }
+$externalArt = Join-Path $profile 'external-art.png'
+& $FfmpegPath -nostdin -loglevel error -y -f lavfi -i 'color=c=coral:s=64x64' -frames:v 1 -threads:v 1 $externalArt
+if ($LASTEXITCODE -ne 0) { throw 'Could not synthesize the directory cover fixture.' }
 $signal = 'aevalsrc=if(lt(t\,2)\,0\,0.2*sin(2*PI*733*t)):s=96000:d=4'
 & $FfmpegPath -nostdin -loglevel error -y -f lavfi -i $signal -i $cover -map 0:a -map 1:v `
     -c:v copy -disposition:v attached_pic -sample_fmt s32 -bits_per_raw_sample 24 `
-    -metadata title=QuarkIntegrationFixture $fixture
+    -metadata title=QuarkIntegrationFixture -metadata album=BackingAlbum -metadata artist=BackingArtist $fixture
 if ($LASTEXITCODE -ne 0) { throw 'Could not synthesize the integration FLAC fixture.' }
 foreach ($test in @(@('cbr.mp3', '-b:a', '192k'), @('vbr.mp3', '-q:a', '2'))) {
     $audio = Join-Path $profile $test[0]
     & $FfmpegPath -nostdin -loglevel error -y -f lavfi -i 'sine=frequency=733:sample_rate=44100:duration=2.2' `
-        -c:a libmp3lame $test[1] $test[2] -write_xing 1 -id3v2_version 3 -metadata title=Fixture $audio
+        -c:a libmp3lame $test[1] $test[2] -write_xing 1 -id3v2_version 3 -metadata title=Fixture -metadata artist=FixtureArtist -metadata album=FixtureAlbum $audio
     if ($LASTEXITCODE -ne 0) { throw "Could not generate $audio." }
 }
 & $FfmpegPath -nostdin -loglevel error -y -f lavfi -i 'sine=frequency=733:sample_rate=352800:duration=2.2' `
-    -c:a pcm_s24le (Join-Path $profile 'hires.wav')
+    -c:a pcm_s24le -metadata title=Fixture -metadata artist=FixtureArtist -metadata album=FixtureAlbum (Join-Path $profile 'hires.wav')
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the 352800 Hz PCM fixture.' }
+@'
+TITLE "Fixture local cue"
+PERFORMER "Local artist"
+FILE "hires.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "Local first"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Local second"
+    INDEX 01 00:01:00
+'@ | Set-Content -LiteralPath (Join-Path $profile 'local.cue') -Encoding ascii
 $aac = Join-Path $profile 'aac.m4a'
 if ($AacSource) {
     Copy-Item -LiteralPath $AacSource -Destination $aac

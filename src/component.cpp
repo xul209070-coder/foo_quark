@@ -1,6 +1,6 @@
 #include "component.h"
 
-DECLARE_COMPONENT_VERSION("夸克网盘音乐 / Quark Drive", "0.4.1-beta", "foo_quark — 夸克音乐工作区与音乐资料库")
+DECLARE_COMPONENT_VERSION("夸克网盘音乐 / Quark Drive", "0.4.6-beta", "foo_quark — 夸克音乐工作区与音乐资料库")
 VALIDATE_COMPONENT_FILENAME("foo_quark.dll")
 
 // Installer compatibility check. Older DLLs have no v5 export.
@@ -44,7 +44,7 @@ std::string media_uri(const library::Source& source) {
     for (auto& ch : extension) {
         if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
     }
-    path.name = "audio" + extension;
+    path.name = extension == ".cue" ? "audio.qcue" : "audio" + extension;
     return library::make_track_uri(path);
 }
 

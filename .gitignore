@@ -33,3 +33,10 @@ node_modules/
 .env*
 cookie*.txt
 profile/
+*.jsonl
+*.fb2k-component.zip
+network-diagnostics.enabled
+last-import-report.json
+foobox-command.json
+foobox-workspace.json
+foobox-drop-layout.json

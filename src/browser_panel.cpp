@@ -3,6 +3,7 @@
 #include "foobox_workspace.h"
 #include "import_music.h"
 #include "metadata.h"
+#include "external_cover.h"
 #include <foobar2000/SDK/ole_interaction.h>
 
 #include <commctrl.h>
@@ -28,7 +29,7 @@ constexpr UINT_PTR header_subclass = 2;
 // The SDK's Windows target predates this per-monitor DPI message declaration.
 constexpr UINT dpi_changed_after_parent = 0x02e3;
 enum Control { up = 10, refresh_dir, account, breadcrumb, directory_list, status };
-enum Action { add_current = 100, play_current, refresh_menu, select_all, deselect, open_folder, target_first = 1000 };
+enum Action { add_current = 100, play_current, refresh_menu, select_all, deselect, open_folder, retry_import, target_first = 1000 };
 
 std::wstring wide(std::string_view value) {
     if (value.empty()) return {};
@@ -147,6 +148,19 @@ std::pair<t_size, t_size> add_to_playlist(const GUID& guid, const std::vector<li
         handles.add_item(handle);
     }
     if (!handles.size()) return {index, pfc_infinite};
+    library::Id cloud_id = 0;
+    if (foobox::enabled() && manager->playlist_get_property_int(index, cloud_marker, cloud_id) && cloud_id > 0) {
+        std::vector<library::TrackRef> additions;
+        additions.reserve(handles.size());
+        for (const auto& handle : handles) {
+            const auto path = library::parse_track_uri(handle->get_path());
+            if (!path) throw std::runtime_error("无法保存夸克曲目引用。");
+            additions.push_back({path->account, path->fid, handle->get_subsong_index()});
+        }
+        music_library().add_entries(cloud_id, additions);
+        foobox::refresh();
+        return {manager->find_playlist_by_guid(guid), previous.size()};
+    }
     manager->playlist_undo_backup(index);
     const auto inserted = manager->playlist_insert_items(index, previous.size(), handles, pfc::bit_array_false());
     if (inserted == pfc_infinite) throw std::runtime_error("目标歌单没有接收曲目。");
@@ -233,6 +247,35 @@ public:
     ~Browser() { if (window_) DestroyWindow(window_); }
     HWND window() const { return window_; }
     HWND parent() const { return parent_; }
+    void dock(int width, int viewport_width, HWND manager) {
+        dock_requested_ = true;
+        dock_width_ = width;
+        dock_viewport_ = viewport_width;
+        HWND edge = nullptr;
+        if (IsChild(parent_, manager)) {
+            edge = manager;
+            while (GetParent(edge) != parent_) edge = GetParent(edge);
+        }
+        if (dock_edge_ != edge) {
+            if (dock_edge_) RemoveWindowSubclass(dock_edge_, dock_proc, dock_subclass);
+            dock_edge_ = edge;
+            if (dock_edge_ && !SetWindowSubclass(dock_edge_, dock_proc, dock_subclass, reinterpret_cast<DWORD_PTR>(this))) {
+                dock_edge_ = nullptr;
+                throw std::runtime_error("无法订阅 JSplitter 分隔线尺寸变化。");
+            }
+        }
+        if (!dock_parent_hooked_) {
+            dock_parent_hooked_ = SetWindowSubclass(parent_, dock_proc, dock_subclass,
+                reinterpret_cast<DWORD_PTR>(this)) != FALSE;
+            if (!dock_parent_hooked_) throw std::runtime_error("无法订阅 JSplitter 客户区尺寸变化。");
+        }
+        position_dock();
+    }
+
+    void collapse_dock() {
+        dock_requested_ = false;
+        ShowWindow(window_, SW_HIDE);
+    }
     void theme() {
         background_ = callback_.is_valid() ? callback_->query_std_color(ui_color_background) : GetSysColor(COLOR_WINDOW);
         foreground_ = callback_.is_valid() ? callback_->query_std_color(ui_color_text) : GetSysColor(COLOR_WINDOWTEXT);
@@ -272,6 +315,54 @@ public:
     }
 
 private:
+    static constexpr UINT dock_sync_message = WM_APP + 2;
+    static constexpr UINT_PTR dock_subclass = 3;
+
+    static LRESULT CALLBACK dock_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
+        UINT_PTR id, DWORD_PTR data) noexcept {
+        auto& browser = *reinterpret_cast<Browser*>(data);
+        if (message == WM_NCDESTROY) {
+            RemoveWindowSubclass(hwnd, dock_proc, id);
+            if (browser.dock_edge_ == hwnd) browser.dock_edge_ = nullptr;
+            if (browser.parent_ == hwnd) browser.dock_parent_hooked_ = false;
+        } else if ((message == WM_WINDOWPOSCHANGED || message == WM_SIZE) &&
+                   browser.dock_requested_ && browser.window_ && !browser.dock_posted_) {
+            browser.dock_posted_ = PostMessageW(browser.window_, dock_sync_message, 0, 0) != FALSE;
+        }
+        return DefSubclassProc(hwnd, message, wp, lp);
+    }
+
+    void release_dock_hooks() {
+        if (dock_edge_) RemoveWindowSubclass(std::exchange(dock_edge_, nullptr), dock_proc, dock_subclass);
+        if (dock_parent_hooked_) RemoveWindowSubclass(parent_, dock_proc, dock_subclass);
+        dock_parent_hooked_ = false;
+    }
+
+    void position_dock() {
+        if (!dock_requested_ || !window_) return;
+        RECT client{};
+        if (!GetClientRect(parent_, &client) || client.right <= 0 || client.bottom <= 0) return;
+        const int projected = dock_viewport_ > 0 ? MulDiv(dock_width_, client.right, dock_viewport_) : dock_width_;
+        int pane_width = std::clamp(projected, 1, static_cast<int>(client.right));
+        RECT edge{}, current{};
+        if (dock_edge_ && IsWindowVisible(dock_edge_) && GetWindowRect(dock_edge_, &edge)) {
+            POINT left{edge.left, edge.top};
+            if (ScreenToClient(parent_, &left) && left.x > 2 && left.x <= client.right) {
+                const int gutter = dock_viewport_ > 0 ? (std::max)(1, MulDiv(2, client.right, dock_viewport_)) : 2;
+                pane_width = (std::max)(1, static_cast<int>(left.x) - gutter);
+            }
+        }
+        if (IsWindowVisible(window_) && GetWindowRect(window_, &current)) {
+            POINT origin{current.left, current.top};
+            if (ScreenToClient(parent_, &origin) && origin.x == 0 && origin.y == 0 &&
+                current.right - current.left == pane_width && current.bottom - current.top == client.bottom) return;
+        }
+        if (!SetWindowPos(window_, HWND_TOP, 0, 0, pane_width, client.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+            collapse_dock();
+            throw std::runtime_error("无法调整夸克网盘面板大小。");
+        }
+    }
+
     void apply_dock_font() {
         if (!font_points_) return;
         const auto font_height = -MulDiv(font_points_, window_dpi(window_), 72);
@@ -596,6 +687,7 @@ private:
             [result, folder_id](threaded_process_status&, abort_callback& abort) {
                 try {
                     result->files = drive_client().list(folder_id, [&] { return abort.is_aborting(); });
+                    artwork::observe_folders(folder_id, result->files);
                     std::erase_if(result->files, [](const auto& file) { return !file.folder && !usable(file); });
                 } catch (const std::exception& error) {
                     result->status = wide(error.what());
@@ -701,17 +793,34 @@ private:
     }
 
     void submit(const GUID& guid, bool play) {
+        submit_items(guid, play, selected_items());
+    }
+
+    void submit_items(const GUID& guid, bool play, std::vector<quark::File> selection) {
         if (busy_) return;
-        auto selection = selected_items();
         if (selection.empty()) { show_status(L"请选择音乐文件或文件夹。"); return; }
         auto result = std::make_shared<MusicImport>();
         auto error = std::make_shared<std::wstring>();
+        std::unordered_set<std::string> existing;
+        auto manager = playlist_manager_v5::get();
+        const auto destination = manager->find_playlist_by_guid(guid);
+        if (!accepts(*manager, destination)) { show_status(L"目标歌单不可用。"); return; }
+        retry_items_ = selection;
+        retry_target_ = guid;
+        retry_directory_ = folders_.back().id;
+        metadb_handle_list previous;
+        manager->playlist_get_all_items(destination, previous);
+        for (const auto& item : previous) {
+            const auto path = library::parse_track_uri(item->get_path());
+            if (path && path->account == drive_client().account_id()) existing.insert(path->fid);
+        }
         const auto cookie = lifetime_;
         auto task = threaded_process_callback_lambda::create({},
-            [result, error, directory = folders_.back().id, listing = files_, files = std::move(selection)]
+            [result, error, directory = folders_.back().id, listing = files_, files = std::move(selection),
+                existing = std::move(existing)]
             (threaded_process_status& progress, abort_callback& abort) {
                 try {
-                    *result = scan_import(drive_client().account_id(), directory, listing, files, progress, abort);
+                    *result = scan_import(drive_client().account_id(), directory, listing, files, progress, abort, existing);
                 } catch (const exception_aborted&) { throw; }
                 catch (const std::exception& e) { *error = wide(e.what()); }
             }, [this, cookie, result, error, guid, play](auto, bool aborted) {
@@ -719,7 +828,9 @@ private:
                 busy_ = false;
                 if (aborted) { show_status(L"已取消导入。"); return; }
                 if (!error->empty()) { show_status(*error); return; }
-                try { finish_add(guid, play, *result); }
+                try {
+                    finish_add(guid, play, *result);
+                }
                 catch (const std::exception& e) { show_status(wide(e.what())); }
             });
         busy_ = true;
@@ -734,9 +845,41 @@ private:
     void finish_add(const GUID& guid, bool play, const MusicImport& result) {
         const auto issue = result.skipped ? L" · 读取异常 " + std::to_wstring(result.skipped) +
             L" 项，" + wide(result.first_issue) : std::wstring{};
-        if (result.items.empty()) { show_status(L"没有可添加的曲目。" + issue); return; }
+        auto host = playlist_manager_v5::get();
+        const auto before_index = host->find_playlist_by_guid(guid);
+        if (!accepts(*host, before_index)) throw std::runtime_error("目标歌单不可用。");
+        const auto before = host->playlist_get_item_count(before_index);
         const auto [index, inserted] = add_to_playlist(guid, result.items);
         auto manager = playlist_manager_v5::get();
+        const auto added = manager->playlist_get_item_count(index) - before;
+        const auto duplicate_tracks = result.items.size() - added;
+        nlohmann::json details = nlohmann::json::array();
+        for (const auto& item : result.issues) {
+            const auto dot = item.source.path.name.rfind('.');
+            details.push_back({{"name", item.source.path.name}, {"fid", item.source.path.fid},
+                {"parent", item.source.parent}, {"bytes", item.source.size},
+                {"format", dot == std::string::npos ? "" : item.source.path.name.substr(dot)},
+                {"reason", item.reason}, {"detail", item.detail}});
+        }
+        const auto report = data_directory() / L"last-import-report.json";
+        const auto temporary = data_directory() / L"last-import-report.tmp";
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out << nlohmann::json{{"files", result.files}, {"audio", result.audio}, {"added_tracks", added},
+            {"cue_files", result.cues}, {"cue_tracks", result.cue_tracks}, {"duplicate_files", result.duplicates},
+            {"duplicate_track_refs", duplicate_tracks},
+            {"unsupported", result.unsupported}, {"read_errors", result.skipped}, {"issues", std::move(details)}}.dump(2);
+        out.close();
+        if (!MoveFileExW(temporary.c_str(), report.c_str(), MOVEFILE_REPLACE_EXISTING))
+            throw std::runtime_error("曲目已处理，但无法写入导入报告。");
+        if (!play) {
+            const auto message = "扫描文件 " + std::to_string(result.files) + "，音频 " + std::to_string(result.audio) +
+                "，实际新增 " + std::to_string(added) + "，CUE 分轨 " + std::to_string(result.cue_tracks) +
+                "，重复 " + std::to_string(result.duplicates) + "，非音频或无效 " + std::to_string(result.unsupported) +
+                "，读取异常 " + std::to_string(result.skipped) + "。明细见配置目录 foo_quark/last-import-report.json。";
+            popup_message::g_show(message.c_str(), "夸克网盘导入报告");
+        }
+        if (result.items.empty()) { show_status(L"没有可添加的曲目。" + issue); return; }
         if (inserted == pfc_infinite) show_status(L"所选文件已在目标歌单中。" + issue);
         else show_status(L"已添加到目标歌单。" + issue);
         if (!play) return;
@@ -862,6 +1005,8 @@ private:
         AppendMenuW(menu, usable_selection, play_current, L"播放");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, refresh_menu, L"刷新");
+        AppendMenuW(menu, !retry_items_.empty() && retry_directory_ == folders_.back().id ? MF_STRING : MF_GRAYED,
+            retry_import, L"重试上次导入 / 仅补缺项");
         AppendMenuW(menu, MF_STRING, select_all, L"全选");
         AppendMenuW(menu, MF_STRING, deselect, L"取消选择");
         const auto action = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, cursor.x, cursor.y, 0, window_, nullptr);
@@ -872,6 +1017,7 @@ private:
         case add_current: add_active(false); break;
         case play_current: add_active(true); break;
         case refresh_menu: load(folders_); break;
+        case retry_import: submit_items(retry_target_, false, retry_items_); break;
         case select_all: ListView_SetItemState(list_, -1, LVIS_SELECTED, LVIS_SELECTED); break;
         case deselect: ListView_SetItemState(list_, -1, 0, LVIS_SELECTED); break;
         default:
@@ -887,6 +1033,10 @@ private:
             layout();
             return 0;
         case WM_APP + 1: load(folders_); return 0;
+        case dock_sync_message:
+            dock_posted_ = false;
+            position_dock();
+            return 0;
         case WM_COMMAND:
             if (LOWORD(wp) == up) back();
             if (LOWORD(wp) == refresh_dir) load(folders_);
@@ -934,6 +1084,7 @@ private:
         }
         case WM_NCDESTROY:
             *lifetime_ = false;
+            release_dock_hooks();
             window_ = nullptr;
             if (dock_brush_) DeleteObject(std::exchange(dock_brush_, nullptr));
             if (dock_font_) DeleteObject(std::exchange(dock_font_, nullptr));
@@ -944,6 +1095,9 @@ private:
 
     ui_element_instance_callback_ptr callback_;
     HWND parent_ = nullptr, window_ = nullptr, list_ = nullptr;
+    HWND dock_edge_ = nullptr;
+    int dock_width_ = 0, dock_viewport_ = 0;
+    bool dock_requested_ = false, dock_parent_hooked_ = false, dock_posted_ = false;
     COLORREF background_ = RGB(255,255,255), foreground_ = 0;
     COLORREF accent_ = RGB(0,90,153), selected_ = RGB(215,230,252);
     HBRUSH dock_brush_ = nullptr;
@@ -960,6 +1114,9 @@ private:
     std::shared_ptr<bool> lifetime_ = std::make_shared<bool>(true);
     std::vector<Folder> folders_{{"0", "夸克网盘"}};
     std::vector<quark::File> files_;
+    std::vector<quark::File> retry_items_;
+    GUID retry_target_{};
+    std::string retry_directory_;
 };
 
 class BrowserElementInstance : public ui_element_instance {
@@ -1006,29 +1163,13 @@ void dock_browser(HWND parent, int width, int viewport_width, HWND manager) {
         undock_browser(parent);
         return;
     }
-    const int x_max = client.right;
-    const int projected = viewport_width > 0 ? MulDiv(width, x_max, viewport_width) : width;
-    int pane_width = std::clamp(projected, 1, x_max);
-    // Measure the actual boundary even if JSplitter and HWND coordinates are scaled differently.
-    RECT manager_rect{};
-    if (IsChild(parent, manager) && IsWindowVisible(manager) && GetWindowRect(manager, &manager_rect)) {
-        POINT left{manager_rect.left, manager_rect.top};
-        if (ScreenToClient(parent, &left) && left.x > 2 && left.x <= x_max) {
-            const int gutter = viewport_width > 0 ? (std::max)(1, MulDiv(2, x_max, viewport_width)) : 2;
-            pane_width = (std::max)(1, static_cast<int>(left.x) - gutter);
-        }
-    }
     if (!docked || !docked->window() || docked->parent() != parent) docked = std::make_unique<Browser>(parent);
-    if (!SetWindowPos(docked->window(), HWND_TOP, 0, 0, pane_width,
-            client.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
-        undock_browser(parent);
-        throw std::runtime_error("无法调整夸克网盘面板大小。");
-    }
+    docked->dock(width, viewport_width, manager);
 }
 
 void undock_browser(HWND parent) {
     // Keep folder and selection when the user collapses the browser.
-    if (docked && docked->parent() == parent && docked->window()) ShowWindow(docked->window(), SW_HIDE);
+    if (docked && docked->parent() == parent && docked->window()) docked->collapse_dock();
 }
 
 void theme_browser(HWND parent, COLORREF background, COLORREF text, COLORREF accent,

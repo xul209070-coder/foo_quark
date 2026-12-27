@@ -1,5 +1,13 @@
 # v0.4.0-beta test report
 
+The [v0.4.6-beta code audit](../CODE_AUDIT.md) includes raw WAV INFO-tag verification, the 2,059-entry catalog repair and the 150% DPI host splitter test.
+
+The [v0.4.4-beta CUE metadata report](CUE_METADATA.md) records the isolated 9,683-entry restart, foo_cuefixer coexistence, playback metadata, cached covers, and native album sorting regressions.
+
+The [v0.4.5-beta artwork report](EXTERNAL_ARTWORK.md) records the bounded external-cover cache, native album-art manager result, and targeted six-file CUE repair.
+
+The [v0.4.2-beta music networking results](MUSIC_NETWORK_TESTS.md) cover the loopback HTTP benchmarks and isolated player tests for the three performance modes.
+
 ## v0.4.1-beta candidate and Release verification
 
 - Built the versioned candidate from the public source tree. All four CTest suites and the portable foobar2000 integration stages passed.

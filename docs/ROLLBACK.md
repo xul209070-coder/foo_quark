@@ -14,6 +14,10 @@ For a portable player, pass its profile path. The installer verifies known scrip
 
     .\scripts\install-foobox.ps1 -Action Rollback -Profile "$env:APPDATA\foobar2000-v2"
 
+An update from v0.4.3-beta to v0.4.4-beta keeps SQLite schema v5. To restore the previous installed version and its foobox integration, close the player and restore the prior DLL, adapter files and install receipt together from the closed-profile backup. Keep a separate copy of the current v5 library before any full-profile restore, especially if playlists have been edited since the upgrade.
+
 ## v5 database rollback
+
+For v0.4.6-beta, keep the closed-profile backup made by the installer. To roll back the component and foobox changes, restore the previous DLL, foobox scripts and install receipt together while the player is closed. Both versions use the same v5 schema, so the repaired catalog can stay in place. To reverse the catalog repair as well, first back up the current library, then restore the pre-upgrade library and metadb from the same snapshot.
 
 The component writes a verified v4 snapshot under foo_quark/schema-backups before migrating. Use scripts/library_recovery.py with a closed portable profile to restore that snapshot and archive v5. A full rollback pairs the old DLL and scripts with their v4 database. Back up the current profile before restoring a closed-profile backup.

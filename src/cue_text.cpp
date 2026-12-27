@@ -43,6 +43,18 @@ std::wstring to_wide(std::string_view bytes, UINT codepage) {
     return text;
 }
 
+std::wstring composed(std::string_view value) {
+    const auto wide = to_wide(value, CP_UTF8);
+    if (wide.empty()) return {};
+    const auto length = NormalizeString(NormalizationC, wide.data(), static_cast<int>(wide.size()), nullptr, 0);
+    if (length <= 0) return wide;
+    std::wstring result(length, L'\0');
+    const auto written = NormalizeString(NormalizationC, wide.data(), static_cast<int>(wide.size()), result.data(), length);
+    if (written <= 0) return wide;
+    result.resize(written);
+    return result;
+}
+
 std::string decode(std::string_view bytes) {
     if (bytes.empty() || bytes.size() > max_bytes) throw std::invalid_argument("CUE 文件为空或超过 256 KiB。");
     std::wstring text;
@@ -125,11 +137,15 @@ std::string_view file_argument(std::string_view& args) {
 }
 
 const library::Source& match_file(std::string_view filename, const library::Source& cue_source,
-                                  const std::vector<library::Source>& siblings) {
+                                  const std::vector<library::Source>& siblings, bool relink) {
     const library::Source* exact = nullptr;
     const library::Source* folded = nullptr;
     bool ambiguous = false;
-    const auto requested = to_wide(filename, CP_UTF8);
+    const auto requested = composed(filename);
+    const auto alternate = relink ? composed(std::string(cue_source.path.name.substr(0,
+        cue_source.path.name.rfind('.'))) + lower_extension(filename)) : std::wstring{};
+    const library::Source* same_basename = nullptr;
+    bool basename_ambiguous = false;
     for (const auto& item : siblings) {
         if (item.path.account != cue_source.path.account || item.parent != cue_source.parent ||
             item.path.fid == cue_source.path.fid || item.size <= 0 || item.modified < 0 ||
@@ -139,16 +155,22 @@ const library::Source& match_file(std::string_view filename, const library::Sour
             exact = &item;
         }
         if (!exact) {
-            const auto candidate = to_wide(item.path.name, CP_UTF8);
+            const auto candidate = composed(item.path.name);
             if (CompareStringOrdinal(requested.data(), static_cast<int>(requested.size()), candidate.data(),
                                      static_cast<int>(candidate.size()), TRUE) == CSTR_EQUAL) {
                 if (folded && folded->path.fid != item.path.fid) ambiguous = true;
                 folded = &item;
             }
+            if (!alternate.empty() && CompareStringOrdinal(alternate.data(), static_cast<int>(alternate.size()),
+                    candidate.data(), static_cast<int>(candidate.size()), TRUE) == CSTR_EQUAL) {
+                if (same_basename && same_basename->path.fid != item.path.fid) basename_ambiguous = true;
+                same_basename = &item;
+            }
         }
     }
     if (exact) return *exact;
     if (ambiguous) throw std::invalid_argument("CUE 音频文件名按大小写匹配时有多个同目录候选项。");
+    if (!folded && same_basename && !basename_ambiguous) return *same_basename;
     if (!folded) throw std::invalid_argument("CUE 引用的音频文件在同一夸克目录中找不到。");
     return *folded;
 }
@@ -168,9 +190,38 @@ bool is_media_alias(std::string_view filename) {
     return library::is_cue_alias(filename);
 }
 
-Sheet sanitize(std::string_view bytes, const library::Source& cue_source, const std::vector<library::Source>& siblings) {
+std::string_view album_performer(std::string_view sanitized) {
+    if (sanitized.starts_with("\xef\xbb\xbf")) sanitized.remove_prefix(3);
+    while (!sanitized.empty()) {
+        const auto end = sanitized.find('\n');
+        auto line = sanitized.substr(0, end);
+        sanitized.remove_prefix(end == sanitized.npos ? sanitized.size() : end + 1);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        line = trim(line);
+        const auto command = take_word(line);
+        if (command == "TRACK") break;
+        if (command != "PERFORMER" || line.empty()) continue;
+        if (line.size() >= 2 && line.front() == '"' && line.back() == '"')
+            return line.substr(1, line.size() - 2);
+        return line;
+    }
+    return {};
+}
+
+Sheet sanitize(std::string_view bytes, const library::Source& cue_source, const std::vector<library::Source>& siblings,
+    bool relink_same_basename) {
     if (!is_cue_filename(cue_source.path.name)) throw std::invalid_argument("仅可导入扩展名为 .cue 的分轨文件。");
     const auto decoded = decode(bytes);
+    if (relink_same_basename) {
+        std::size_t files = 0;
+        for (std::string_view remaining(decoded); !remaining.empty();) {
+            const auto end = remaining.find_first_of("\r\n");
+            auto line = trim(remaining.substr(0, end));
+            remaining.remove_prefix(end == remaining.npos ? remaining.size() : end + 1);
+            if (upper_ascii(take_word(line)) == "FILE") ++files;
+        }
+        relink_same_basename = files == 1;
+    }
     std::string_view remaining(decoded);
     Sheet sheet;
     // The SDK text loader decodes unmarked CUE data using the Windows ANSI code page.
@@ -197,7 +248,7 @@ Sheet sanitize(std::string_view bytes, const library::Source& cue_source, const 
             const auto type = upper_ascii(line);
             if (!plain_name(name)) throw std::invalid_argument("CUE 的 FILE 必须引用同一网盘目录中文件的文件名。");
             if (type != "WAVE" && type != "MP3" && type != "AIFF") throw std::invalid_argument("CUE 的 FILE 音频类型不受支持。");
-            const auto& source = match_file(name, cue_source, siblings);
+            const auto& source = match_file(name, cue_source, siblings, relink_same_basename);
             const auto ext = lower_extension(source.path.name);
             if ((type == "MP3" && ext != ".mp3") || (type == "AIFF" && ext != ".aif" && ext != ".aiff")) {
                 throw std::invalid_argument("CUE 的 FILE 类型和引用文件的扩展名不一致。");

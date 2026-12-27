@@ -40,6 +40,13 @@ function patchPlaylist(input) {
             '\tif (FooQuarkPlaylist.blockDrop(action) || y < p.list.y) {');
         replace('g_timer = false;\n\tClearQueuePlaylist();',
             'g_timer = false;\n\tif (!FooQuarkWorkspace.enabled) ClearQueuePlaylist();');
+        replace('function on_metadb_changed(handles, fromhook) {\n\tp.list.setItems(false);',
+            'function on_metadb_changed(handles, fromhook) {\n\tp.list.setItems(false);\n' +
+            '\tif (fromhook && FooQuarkWorkspace.visible(plman.ActivePlaylist, "cloud") && FooQuarkWorkspace.artworkChanged()) {\n' +
+            '\t\tfor (var group of p.list.groups) {\n' +
+            '\t\t\tgroup.load_requested = 0;\n' +
+            '\t\t\tg_image_cache._cachelist[group.cachekey] = null;\n' +
+            '\t\t}\n\t\tfull_repaint();\n\t\treturn;\n\t}');
         replace('function on_script_unload() {\n\tg_timer',
             include('playlist.js') + '\n\nfunction on_script_unload() {\n\tg_timer');
     });

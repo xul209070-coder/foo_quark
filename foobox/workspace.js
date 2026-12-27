@@ -8,6 +8,7 @@ var FooQuarkWorkspace = (function () {
     var empty = "";
     var cache = "";
     var sequence = 0;
+    var coverRevision = "";
 
     function normalize(value) {
         var text = String(value || "").replace(/[{}-]/g, "").toUpperCase();
@@ -20,6 +21,18 @@ var FooQuarkWorkspace = (function () {
         enabled: false,
         mode: "local",
         selected: "",
+
+        artworkChanged: function () {
+            try {
+                var filename = folder + "artwork-revision.txt";
+                var revision = utils.FileExists(filename) ? utils.ReadTextFile(filename, 65001) : "";
+                if (!revision || revision === coverRevision) return false;
+                coverRevision = revision;
+                return true;
+            } catch (error) {
+                return false;
+            }
+        },
 
         guid: function (index) {
             if (index < 0 || index >= plman.PlaylistCount) return "";

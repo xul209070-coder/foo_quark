@@ -39,6 +39,10 @@ struct Source {
     std::uint64_t size = 0, modified = 0;
 };
 
+struct TransferStats {
+    std::uint64_t bytes{}, requests{}, small_ranges{}, medium_ranges{}, large_ranges{}, http2{}, http1{}, handle_reuse{};
+};
+
 class Reader;
 namespace detail { class Transport; struct ClientTestAccess; }
 
@@ -57,7 +61,8 @@ public:
     void clear_cookie();
     void check(const Cancel& cancel = {});
     std::vector<File> list(std::string_view parent, const Cancel& cancel = {});
-    std::unique_ptr<Reader> open(Source source);
+    std::unique_ptr<Reader> open(Source source, std::uint64_t window = 0);
+    TransferStats transfer_stats() const;
 
 private:
     Client(std::filesystem::path data_dir, std::unique_ptr<detail::Transport> transport);
@@ -80,6 +85,7 @@ public:
     void reset() noexcept;
     std::string_view credential_generation() const noexcept;
     void check_active(const Cancel& cancel = {}) const;
+    std::unique_ptr<Reader> fork(std::uint64_t window) const;
 
 private:
     struct Impl;

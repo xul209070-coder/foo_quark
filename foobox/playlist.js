@@ -152,6 +152,10 @@ var FooQuarkPlaylist = (function (workspace) {
         popup.AppendMenuItem(MF_STRING, 1, "播放");
         popup.AppendMenuItem(MF_STRING, 2, "加入播放队列");
         popup.AppendMenuItem(canEdit ? MF_STRING : MF_GRAYED, 3, "从播放列表移除");
+        popup.AppendMenuSeparator();
+        popup.AppendMenuItem(MF_STRING, 4, "补扫缺失封面");
+        popup.AppendMenuItem(canTransfer ? MF_STRING : MF_GRAYED, 5, "刷新专辑封面");
+        popup.AppendMenuItem(MF_STRING, 6, "修复中文标签");
         for (var i = 0; i < plman.PlaylistCount; ++i) {
             if (i === index || !workspace.visible(i, "cloud") || plman.IsPlaylistLocked(i)) continue;
             var name = plman.GetPlaylistName(i).replace(/&/g, "&&");
@@ -173,6 +177,11 @@ var FooQuarkPlaylist = (function (workspace) {
             }
         }
         if (command === 3 && canEdit && !plman.IsPlaylistLocked(index)) plman.RemovePlaylistSelection(index, false);
+        if (command === 4 || command === 6 || (command === 5 && canTransfer)) {
+            var response = workspace.command(command === 4 ? "cover_scan" :
+                command === 5 ? "cover_refresh" : "repair_catalog", { guid: source });
+            if (response.error) fb.ShowPopupMessage(response.error, "夸克专辑封面");
+        }
         if (command >= 100 && canTransfer) {
             var targetGuid = targets[Math.floor((command - 100) / 2)];
             if (!targetGuid) return true;

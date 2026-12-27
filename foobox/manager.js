@@ -6,7 +6,7 @@
     var pressed = false;
     var refreshTimer = 0;
     var lastDropLayout = "";
-    var browserButtonWidth = function () { return ww >= z(110) ? z(36) : 0; };
+    var browserButtonWidth = function () { return Math.min(z(36), Math.max(0, Math.floor(ww / 3))); };
     var integrationReady = workspace.enabled;
     var original = {
         metrics: get_metrics,
@@ -304,12 +304,14 @@
         menu.AppendMenuSeparator();
         menu.AppendMenuItem(MF_STRING, 4, "浏览夸克网盘…");
         menu.AppendMenuItem(MF_STRING, 5, "展开或收起网盘面板");
+        menu.AppendMenuItem(hasList ? MF_STRING : MF_GRAYED, 6, "按专辑、碟号和曲号整理");
         var result = menu.TrackPopupMenu(x, y);
         if (result === 1) newPlaylist();
         if (result === 2) rename(index);
         if (result === 3 && hasList) remove([index]);
         if (result === 4) run("browse", { guid: hasList ? workspace.guid(index) : "" });
         if (result === 5) window.NotifyOthers("foo_quark.browser.toggle", true);
+        if (result === 6 && hasList) run("sort_album", { guid: workspace.guid(index) });
     };
     var originalDrop = on_drag_drop;
     on_drag_drop = function (action, x, y, mask) {

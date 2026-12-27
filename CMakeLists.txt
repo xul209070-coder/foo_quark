@@ -49,7 +49,7 @@ function(add_foobar_component target)
         "${FOOBAR_SDK}/foobar2000/foobar2000_component_client/component_client.cpp")
     target_link_libraries(${target} PRIVATE fb2k_sdk
         advapi32 bcrypt comctl32 comdlg32 crypt32 gdi32 ole32 shell32 shlwapi
-        user32 uxtheme windowscodecs winhttp winmm ws2_32)
+        normaliz user32 uxtheme windowscodecs winhttp winmm ws2_32)
     set_target_properties(${target} PROPERTIES PREFIX "" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 endfunction()
 
@@ -87,10 +87,20 @@ if(BUILD_TESTING)
     target_link_libraries(quark_transport_test PRIVATE quark_transport_for_tests)
     add_test(NAME transport COMMAND quark_transport_test "${CMAKE_BINARY_DIR}/transport-test-profile")
 
+    add_executable(quark_music_download_probe EXCLUDE_FROM_ALL tests/music_download_probe.cpp
+        src/music_download.cpp src/audio_cache.cpp src/quark/client.cpp src/quark/vault.cpp src/quark/winhttp.cpp)
+    target_include_directories(quark_music_download_probe PRIVATE src "${FOO_QUARK_DEPS}/include")
+    target_compile_definitions(quark_music_download_probe PRIVATE FOO_QUARK_LOOPBACK_TEST)
+    target_link_libraries(quark_music_download_probe PRIVATE bcrypt crypt32 user32 winhttp)
+
     add_executable(quark_cue_test tests/cue_text_test.cpp src/cue_text.cpp src/library/library.cpp)
     target_include_directories(quark_cue_test PRIVATE src "${FOO_QUARK_DEPS}/include")
-    target_link_libraries(quark_cue_test PRIVATE quark_sqlite)
+    target_link_libraries(quark_cue_test PRIVATE quark_sqlite normaliz)
     add_test(NAME cue_text COMMAND quark_cue_test)
+
+    add_executable(quark_catalog_test tests/catalog_repair_test.cpp src/catalog_repair.cpp)
+    target_include_directories(quark_catalog_test PRIVATE src)
+    add_test(NAME catalog_repair COMMAND quark_catalog_test)
 
     add_executable(quark_foobox_fixture EXCLUDE_FROM_ALL tests/foobox_fixture.cpp src/library/library.cpp)
     target_include_directories(quark_foobox_fixture PRIVATE src "${FOO_QUARK_DEPS}/include")

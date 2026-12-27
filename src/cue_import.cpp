@@ -11,7 +11,7 @@ std::optional<library::CueSheet> prepare_cue(const library::Source& source, abor
 }
 
 std::optional<library::CueSheet> prepare_cue(const library::Source& source, abort_callback& abort,
-    const std::vector<quark::File>& directory) {
+    const std::vector<quark::File>& directory, bool relink_same_basename) {
     if (!cue::is_cue_filename(source.path.name)) return std::nullopt;
     if (source.size <= 0 || static_cast<std::uint64_t>(source.size) > cue::max_bytes || source.modified < 0) {
         throw std::invalid_argument("CUE 文件为空、超过 256 KiB，或文件信息无效。");
@@ -33,7 +33,7 @@ std::optional<library::CueSheet> prepare_cue(const library::Source& source, abor
         siblings.push_back({{source.path.account, file.id, file.name}, source.parent,
             static_cast<std::int64_t>(file.size), static_cast<std::int64_t>(file.modified)});
     }
-    auto parsed = cue::sanitize(bytes, source, siblings);
+    auto parsed = cue::sanitize(bytes, source, siblings, relink_same_basename);
     reader->check_active(cancel);
     library::CueSheet result{source, std::move(parsed.text), {}};
     result.targets.reserve(parsed.files.size());

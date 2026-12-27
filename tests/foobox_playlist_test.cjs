@@ -57,6 +57,7 @@ const context = vm.createContext({
         ClearTimeout: noop, ClearInterval: noop, Repaint: noop,
         CreatePopupMenu: () => ({
             AppendMenuItem: (flags, id, label) => menu.push({ flags, id, label }),
+            AppendMenuSeparator: noop,
             AppendTo: noop,
             TrackPopupMenu: () => choice
         })
@@ -87,6 +88,13 @@ assert.equal(calls[0][1].subsong, 7);
 assert.equal(calls[0][1].stars, 0);
 api.search(list, 'artist');
 assert.deepEqual(calls[1], ['focus', 2, 1]);
+
+for (const [option, operation] of [[4, 'cover_scan'], [5, 'cover_refresh']]) {
+    choice = option;
+    api.menu(list, 1, 1, 0);
+    assert.equal(calls.at(-1)[0], operation);
+    assert.equal(calls.at(-1)[1].guid, 'A');
+}
 
 choice = 101;
 api.menu(list, 1, 1, 0);

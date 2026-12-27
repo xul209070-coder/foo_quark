@@ -1,4 +1,5 @@
 #include "library.h"
+#include "artwork.h"
 
 #include <sqlite3.h>
 #include <nlohmann/json.hpp>
@@ -84,7 +85,7 @@ bool valid_utf8(std::string_view value) {
 }
 
 bool valid_track_name(std::string_view name) {
-    return name.size() <= max_filename && is_music_filename(name) && valid_utf8(name) &&
+    return name.size() <= max_filename && (is_music_filename(name) || name == "audio.qcue") && valid_utf8(name) &&
         std::none_of(name.begin(), name.end(), [](unsigned char ch) {
             return ch < 0x20 || ch == 0x7f || ch == '/' || ch == '\\';
         });
@@ -1309,6 +1310,43 @@ WHERE m.account=?1 AND m.cue_fid=?2 AND t.parent=?3 ORDER BY t.fid
     return result;
 }
 
+CueRecovery Library::cue_recovery_candidates(Id playlist) const {
+    std::unordered_set<std::string> present;
+    {
+        const std::lock_guard lock(impl_->mutex);
+        require_playlist(impl_->db.get(), playlist);
+        Statement entries(impl_->db.get(),
+            "SELECT account, fid, subsong FROM entries WHERE playlist_id=?1");
+        entries.bind(1, playlist);
+        while (entries.row()) present.insert(entries.string(0) + "/" + entries.string(1) + "/" +
+            std::to_string(entries.integer(2)));
+    }
+    std::vector<Source> cues;
+    {
+        const std::lock_guard lock(impl_->mutex);
+        Statement rows(impl_->db.get(), R"SQL(
+SELECT t.account,t.fid,t.filename,t.parent,t.size,t.modified
+FROM cue_sheets c JOIN tracks t ON t.account=c.account AND t.fid=c.cue_fid
+ORDER BY t.parent,t.filename,t.fid
+)SQL");
+        while (rows.row()) cues.push_back(read_source(rows));
+    }
+    CueRecovery result;
+    std::unordered_set<std::string> queued;
+    for (const auto& cue : cues) {
+        const auto snapshot = scan_snapshot(cue);
+        if (!snapshot || snapshot->dependencies.empty()) { ++result.stale_sheets; continue; }
+        ++result.valid_sheets;
+        for (const auto& song : snapshot->tracks) {
+            if (song.subsong == 0) continue;
+            const auto key = cue.path.account + "/" + cue.path.fid + "/" + std::to_string(song.subsong);
+            if (!present.contains(key) && queued.insert(key).second)
+                result.tracks.push_back({cue.path.account,cue.path.fid,song.subsong});
+        }
+    }
+    return result;
+}
+
 void Library::set_metadata(std::string_view account, std::string_view fid, const Metadata& metadata) {
     check_ids(account, fid);
     for (const auto* value : {&metadata.title, &metadata.artist, &metadata.album, &metadata.category}) {
@@ -1495,6 +1533,149 @@ std::optional<CoverAsset> Library::cover(const Source& source) const {
     CoverAsset result{read.string(0), read.blob(1)};
     if (!valid_cover(result)) return std::nullopt;
     return result;
+}
+
+struct ArtworkCache::Impl {
+    explicit Impl(const std::filesystem::path& path) {
+        sqlite3* connection{};
+        const auto rc = sqlite3_open_v2(sqlite_path(path).c_str(), &connection,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+        db.reset(connection);
+        check_sql(rc);
+        check_sql(sqlite3_busy_timeout(connection, 2000));
+        exec(connection, R"SQL(
+CREATE TABLE IF NOT EXISTS images(
+    account TEXT NOT NULL,id TEXT NOT NULL,size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,data BLOB NOT NULL,touched INTEGER NOT NULL,
+    PRIMARY KEY(account,id)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS matches(
+    account TEXT NOT NULL,dir TEXT NOT NULL,album TEXT NOT NULL,
+    image TEXT NOT NULL,size INTEGER NOT NULL,modified INTEGER NOT NULL,checked INTEGER NOT NULL,
+    PRIMARY KEY(account,dir,album)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS match_recency ON matches(checked DESC);
+CREATE TABLE IF NOT EXISTS folders(
+    account TEXT NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL,name TEXT NOT NULL,touched INTEGER NOT NULL,
+    PRIMARY KEY(account,id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS folder_recency ON folders(touched DESC);
+)SQL");
+    }
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)> db{nullptr, sqlite3_close_v2};
+    std::mutex mutex;
+};
+
+ArtworkCache::ArtworkCache(const std::filesystem::path& path) : impl_(std::make_unique<Impl>(path)) {}
+ArtworkCache::~ArtworkCache() = default;
+
+ArtLookup ArtworkCache::find(const ArtKey& key) const {
+    const std::lock_guard lock(impl_->mutex);
+    Statement read(impl_->db.get(), R"SQL(
+SELECT m.image,m.checked,i.data FROM matches m LEFT JOIN images i
+  ON i.account=m.account AND i.id=m.image AND i.size=m.size AND i.modified=m.modified
+WHERE m.account=?1 AND m.dir=?2 AND m.album=?3
+)SQL");
+    read.bind(1, key.account);
+    read.bind(2, key.directory);
+    read.bind(3, key.album);
+    if (!read.row()) return {};
+    const bool missing = read.string(0).empty();
+    auto bytes = read.blob(2);
+    const auto ttl = std::chrono::duration_cast<std::chrono::microseconds>(
+        missing ? std::chrono::hours(12) : std::chrono::hours(24 * 7)).count();
+    const auto age = clock_tick() - read.integer(1);
+    const auto fresh = (missing || !bytes.empty()) && age >= 0 && age < ttl;
+    return {std::move(bytes), fresh};
+}
+
+std::vector<std::uint8_t> ArtworkCache::find_image(std::string_view account, const ArtFile& image) const {
+    const std::lock_guard lock(impl_->mutex);
+    Statement read(impl_->db.get(), "SELECT data FROM images WHERE account=?1 AND id=?2 AND size=?3 AND modified=?4");
+    read.bind(1, account);
+    read.bind(2, image.id);
+    read.bind(3, image.size);
+    read.bind(4, image.modified);
+    return read.row() ? read.blob(0) : std::vector<std::uint8_t>{};
+}
+
+void ArtworkCache::save(const ArtKey& key, const ArtFile& image, const std::vector<std::uint8_t>& bytes) {
+    if (bytes.size() > max_cover_bytes || (!image.id.empty() && (image.size <= 0 || bytes.empty())))
+        throw std::invalid_argument("无效的外置封面。");
+    const std::lock_guard lock(impl_->mutex);
+    const auto db = impl_->db.get();
+    const auto now = clock_tick();
+    Transaction tx(db);
+    if (!image.id.empty()) {
+        Statement put(db, R"SQL(
+INSERT INTO images(account,id,size,modified,data,touched) VALUES(?1,?2,?3,?4,?5,?6)
+ON CONFLICT(account,id) DO UPDATE SET size=excluded.size,modified=excluded.modified,
+    data=excluded.data,touched=excluded.touched
+WHERE images.size<>excluded.size OR images.modified<>excluded.modified OR images.data<>excluded.data
+)SQL");
+        put.bind(1, key.account);
+        put.bind(2, image.id);
+        put.bind(3, image.size);
+        put.bind(4, image.modified);
+        put.blob(5, bytes);
+        put.bind(6, now);
+        put.run();
+        if (sqlite3_changes(db)) exec(db, R"SQL(
+DELETE FROM images WHERE (account,id) IN (
+    SELECT account,id FROM (
+        SELECT account,id,sum(length(data)) OVER(ORDER BY touched DESC,account,id) AS total FROM images
+    ) WHERE total>67108864
+);
+)SQL");
+    }
+    Statement match(db, R"SQL(
+INSERT INTO matches(account,dir,album,image,size,modified,checked) VALUES(?1,?2,?3,?4,?5,?6,?7)
+ON CONFLICT(account,dir,album) DO UPDATE SET image=excluded.image,size=excluded.size,
+    modified=excluded.modified,checked=excluded.checked
+)SQL");
+    match.bind(1, key.account);
+    match.bind(2, key.directory);
+    match.bind(3, key.album);
+    match.bind(4, image.id);
+    match.bind(5, image.size);
+    match.bind(6, image.modified);
+    match.bind(7, now);
+    match.run();
+    exec(db, "DELETE FROM matches WHERE (account,dir,album) IN "
+        "(SELECT account,dir,album FROM matches ORDER BY checked DESC LIMIT -1 OFFSET 32768)");
+    tx.commit();
+}
+
+void ArtworkCache::observe(std::string_view account, std::string_view parent, const std::vector<ArtFolder>& folders) {
+    if (folders.empty()) return;
+    const std::lock_guard lock(impl_->mutex);
+    const auto db = impl_->db.get();
+    Transaction tx(db);
+    Statement put(db, R"SQL(
+INSERT INTO folders(account,id,parent,name,touched) VALUES(?1,?2,?3,?4,?5)
+ON CONFLICT(account,id) DO UPDATE SET parent=excluded.parent,name=excluded.name,touched=excluded.touched
+)SQL");
+    const auto now = clock_tick();
+    for (const auto& folder : folders) {
+        put.bind(1, account);
+        put.bind(2, folder.id);
+        put.bind(3, parent);
+        put.bind(4, folder.name);
+        put.bind(5, now);
+        put.run();
+    }
+    exec(db, "DELETE FROM folders WHERE (account,id) IN "
+        "(SELECT account,id FROM folders ORDER BY touched DESC LIMIT -1 OFFSET 16384)");
+    tx.commit();
+}
+
+std::optional<ArtFolder> ArtworkCache::folder(std::string_view account, std::string_view id) const {
+    const std::lock_guard lock(impl_->mutex);
+    Statement read(impl_->db.get(), "SELECT name,parent FROM folders WHERE account=?1 AND id=?2");
+    read.bind(1, account);
+    read.bind(2, id);
+    if (!read.row()) return {};
+    return ArtFolder{std::string(id), read.string(0), read.string(1)};
 }
 
 void Library::set_favorite(std::string_view account, std::string_view fid, bool favorite) {

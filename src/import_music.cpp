@@ -1,6 +1,7 @@
 #include "import_music.h"
 #include "cue_text.h"
 #include "audio_cache.h"
+#include "external_cover.h"
 
 #include <algorithm>
 #include <charconv>
@@ -40,22 +41,11 @@ unsigned ordinal(const library::ScannedTrack& song, std::string_view field) {
     return number;
 }
 
-const quark::File* cover_candidate(const std::vector<quark::File>& files) {
-    for (const auto* name : {"cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png"}) {
-        const auto match = std::find_if(files.begin(), files.end(), [&](const quark::File& file) {
-            return !file.folder && file.size >= 8 && file.size <= 8 * 1024 * 1024 &&
-                pfc::stricmp_ascii(file.name.c_str(), name) == 0;
-        });
-        if (match != files.end()) return &*match;
-    }
-    return nullptr;
-}
-
 } // namespace
 
 MusicImport scan_import(std::string account, std::string directory,
     const std::vector<quark::File>& listing, const std::vector<quark::File>& selection,
-    threaded_process_status& status, abort_callback& abort) {
+    threaded_process_status& status, abort_callback& abort, const std::unordered_set<std::string>& existing_audio) {
     auto& client = drive_client();
     auto& store = music_library();
     const auto cancel = [&] { return abort.is_aborting(); };
@@ -71,8 +61,7 @@ MusicImport scan_import(std::string account, std::string directory,
     using Listing = std::vector<quark::File>;
     std::map<std::string, Listing> directories;
     directories.emplace(directory, listing);
-    std::unordered_map<std::string, quark::File> images;
-    if (const auto* image = cover_candidate(listing)) images.emplace(directory, *image);
+    artwork::observe_folders(directory, listing);
     std::deque<std::pair<std::string, std::string>> todo;
     std::unordered_set<std::string> visited{directory};
     std::unordered_set<std::string> seen;
@@ -83,10 +72,22 @@ MusicImport scan_import(std::string account, std::string directory,
             if (visited.insert(file.id).second) todo.emplace_back(file.id, file.name);
             return;
         }
-        if (!library::is_music_filename(file.name) || !file.size || file.size > INT64_MAX ||
-            file.modified > INT64_MAX || !seen.insert(file.id).second) return;
-        pending.push_back({{{account, file.id, file.name}, parent, static_cast<std::int64_t>(file.size),
-            static_cast<std::int64_t>(file.modified)}, folder, explicit_file, {}});
+        ++result.files;
+        library::Source source{{account, file.id, file.name}, parent,
+            file.size <= INT64_MAX ? static_cast<std::int64_t>(file.size) : -1,
+            file.modified <= INT64_MAX ? static_cast<std::int64_t>(file.modified) : -1};
+        if (!seen.insert(file.id).second) { ++result.duplicates; return; }
+        if (!library::is_music_filename(file.name) || source.size <= 0 || source.modified < 0) {
+            ++result.unsupported;
+            result.issues.push_back({std::move(source), "unsupported_or_invalid", {}});
+            return;
+        }
+        if (cue::is_cue_filename(file.name)) ++result.cues;
+        else {
+            ++result.audio;
+            if (existing_audio.contains(file.id)) { ++result.duplicates; return; }
+        }
+        pending.push_back({std::move(source), folder, explicit_file, {}});
     };
     for (const auto& file : selection) enqueue(file, directory, {}, true);
     while (!todo.empty()) {
@@ -98,7 +99,7 @@ MusicImport scan_import(std::string account, std::string directory,
         status.set_item(name.c_str());
         auto files = client.list(id, cancel);
         for (const auto& file : files) enqueue(file, id, name, false);
-        if (const auto* image = cover_candidate(files)) images.emplace(id, *image);
+        artwork::observe_folders(id, files);
         // Retain full listings only for directories whose CUE parser needs siblings.
         if (std::any_of(files.begin(), files.end(), [](const auto& f) {
                 return !f.folder && cue::is_cue_filename(f.name);
@@ -106,6 +107,8 @@ MusicImport scan_import(std::string account, std::string directory,
     }
     if (pending.size() > 32768) throw std::runtime_error("本次导入超过 32,768 个文件，请分批导入。");
     if (pending.empty()) return result;
+    std::optional<BulkMetadataReadScope> bulk;
+    if (pending.size() >= 256) bulk.emplace();
     credential->check_active(cancel);
     const auto authentication_error = [](const quark::Error& e) {
         return e.kind() == quark::ErrorKind::login || e.kind() == quark::ErrorKind::credential ||
@@ -119,14 +122,14 @@ MusicImport scan_import(std::string account, std::string directory,
         auto& source = item.source;
         try {
             std::optional<library::CueSheet> sheet;
-            if (prepare_cue) {
+            auto snapshot = store.scan_snapshot(source);
+            if (prepare_cue && !snapshot) {
                 sheet = metadata::prepare_cue(source, abort, directories.at(source.parent));
                 if (!sheet) return;
                 store.store_cue(*sheet);
-            } else {
+            } else if (!prepare_cue) {
                 store.upsert_sources({source});
             }
-            auto snapshot = store.scan_snapshot(source);
             if (!snapshot) {
                 metadata::scan_registered(source, abort, item.folder);
                 snapshot = store.scan_snapshot(source);
@@ -146,7 +149,10 @@ MusicImport scan_import(std::string account, std::string directory,
                     return std::pair{a.disc, a.track} < std::pair{b.disc, b.track};
                 });
             }
-            if (sheet) for (const auto& target : sheet->targets) covered.insert(target.source.path.fid);
+            if (prepare_cue) {
+                result.cue_tracks += item.songs.size();
+                for (const auto& target : snapshot->dependencies) covered.insert(target.path.fid);
+            }
         } catch (const exception_aborted&) {
             throw;
         } catch (const exception_io_net_credentials&) {
@@ -154,9 +160,12 @@ MusicImport scan_import(std::string account, std::string directory,
         } catch (const quark::Error& e) {
             if (authentication_error(e)) throw;
             skip(e.what());
+            result.issues.push_back({source, "read_error", e.what()});
         } catch (const std::exception& e) {
             skip(prepare_cue ? "CUE 分轨读取失败。" :
                 library::is_iso_filename(source.path.name) ? "当前解码组件无法解析此网盘 ISO。" : e.what());
+            result.issues.push_back({source, prepare_cue ? "cue_failed" :
+                library::is_iso_filename(source.path.name) ? "iso_failed" : "metadata_failed_kept", e.what()});
         }
         if (item.songs.empty() && !prepare_cue && !library::is_iso_filename(source.path.name)) {
             // A temporary tag failure must not make a normal, playable source unimportable.
@@ -175,37 +184,8 @@ MusicImport scan_import(std::string account, std::string directory,
     for (auto& item : pending) {
         if (cue::is_cue_filename(item.source.path.name)) continue;
         if (item.explicit_file || !covered.contains(item.source.path.fid)) scan(item, false);
+        else result.issues.push_back({item.source, "cue_backing_audio", {}});
         advance();
-    }
-    std::unordered_map<std::string, std::vector<const library::Source*>> need_cover;
-    for (const auto& item : pending) {
-        if (item.songs.empty() || !images.contains(item.source.parent)) continue;
-        const auto dependencies = store.cue_dependencies(item.source);
-        if (std::any_of(dependencies.begin(), dependencies.end(), [&](const auto& source) { return store.cover(source).has_value(); }))
-            continue;
-        if (!store.cover(item.source)) need_cover[item.source.parent].push_back(&item.source);
-    }
-    for (const auto& [parent, sources] : need_cover) {
-        abort.check();
-        const auto& image = images.at(parent);
-        status.set_item(image.name.c_str());
-        try {
-            auto reader = client.open({image.id, image.size, image.modified});
-            library::CoverAsset cover{{}, std::vector<std::uint8_t>(static_cast<std::size_t>(image.size))};
-            for (std::size_t offset = 0; offset < cover.bytes.size();) {
-                while (audio_cache().foreground_busy()) abort.sleep(0.025);
-                const auto count = (std::min)(AudioCache::block_bytes, cover.bytes.size() - offset);
-                if (reader->read_at(offset, cover.bytes.data() + offset, count, cancel) != count)
-                    throw exception_io_data("封面读取不完整。");
-                offset += count;
-            }
-            cover.mime = cover.bytes.front() == 0x89 ? "image/png" : "image/jpeg";
-            for (const auto* source : sources) store.save_cover(*source, cover);
-        } catch (const quark::Error& e) {
-            if (authentication_error(e)) throw;
-        } catch (const exception_io_data&) {
-            // Optional directory artwork can be absent, unsupported or truncated.
-        }
     }
     credential->check_active(cancel);
     abort.check();

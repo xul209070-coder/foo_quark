@@ -129,6 +129,9 @@ $relative = [ordered]@{
     'jsplaylist.js' = 'foobox/script/js_panels/jsplaylist.js'
     'infoArt.js' = 'foobox/script/js_panels/infoArt.js'
     'splitterh.js' = 'foobox/script/js_common/splitterh.js'
+    'splitterv.js' = 'foobox/script/js_common/splitterv.js'
+    'splitterve.js' = 'foobox/script/js_common/splitterve.js'
+    'splitterESLProp.js' = 'foobox/script/js_common/splitterESLProp.js'
     'bottombar.js' = 'foobox/script/js_panels/bottombar.js'
 }
 $metadata = Join-Path $profilePath 'foo_quark'
@@ -141,6 +144,9 @@ $sourcePins = [ordered]@{
     'search.js' = '5411515E93336CB6F10F53AA2EF10354C7F4EDE93B890415A485FA92070DD304'
     'WSHplaylist.js' = '59D4069901890CE5CBC275D33E14A4E00A289455CAD46FF0538B337CA7B57E09'
     'splitterh.js' = 'B3B3B8E265215939377F8E402785EF211C96613F568A738B877DEBB589CC3A9C'
+    'splitterv.js' = '6F0403F0D85E30F54F0FE157A9337B632F6C7B8A8805339ED5A5ED1C2C0B81EC'
+    'splitterve.js' = '59A640B6E79F2EBFB7EDFD17183CD62E8F8391E82C747028E74CC976857DDE50'
+    'splitterESLProp.js' = '627DD5D5D73D230C6B682638C68041127A95C0C336C62BE27F9019E4D4DAD15F'
     'bottombar.js' = 'BCD2A2C23F52619E2B5F2B6109E9F2E96F1D5F72F123A3DE5507BD16A93493B5'
 }
 $inputs = [ordered]@{
@@ -150,6 +156,9 @@ $inputs = [ordered]@{
     'search.js' = 'foobox/script/js_panels/search.js'
     'WSHplaylist.js' = 'foobox/script/js_panels/jsplaylist/WSHplaylist.js'
     'splitterh.js' = $relative['splitterh.js']
+    'splitterv.js' = $relative['splitterv.js']
+    'splitterve.js' = $relative['splitterve.js']
+    'splitterESLProp.js' = $relative['splitterESLProp.js']
     'bottombar.js' = $relative['bottombar.js']
 }
 
@@ -298,6 +307,12 @@ try {
         & $node (Join-Path $module 'patch-browser-cache.cjs') $files['splitterh.js'] $files['bottombar.js'] `
             (Join-Path $prepared 'splitterh.js') (Join-Path $prepared 'bottombar.js')
         if ($LASTEXITCODE -ne 0) { throw 'Could not generate the foobox browser and cache panels.' }
+        foreach ($name in @('splitterv.js', 'splitterve.js')) {
+            & $node (Join-Path $module 'patch-browser-cache.cjs') --vertical $files[$name] (Join-Path $prepared $name)
+            if ($LASTEXITCODE -ne 0) { throw "Could not normalize vertical foobox splitter: $name" }
+        }
+        & $node (Join-Path $module 'patch-browser-cache.cjs') --lyrics $files['splitterESLProp.js'] (Join-Path $prepared 'splitterESLProp.js')
+        if ($LASTEXITCODE -ne 0) { throw 'Could not normalize the lyrics and properties splitter.' }
         foreach ($name in @('workspace.js', 'manager.js', 'playlist.js', 'browser-dock.js', 'cache-progress.js')) {
             Copy-Atomic (Join-Path $module $name) (Join-Path $prepared $name)
         }

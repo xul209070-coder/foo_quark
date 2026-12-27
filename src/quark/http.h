@@ -14,12 +14,15 @@ struct Request {
     std::string url;
     Headers headers;
     std::string body;
+    bool pool_connection = false;
 };
 
 class Response {
 public:
     virtual ~Response() = default;
     virtual unsigned status() const noexcept = 0;
+    virtual unsigned protocol() const noexcept { return 0; }
+    virtual bool reused_connection_handle() const noexcept { return false; }
     virtual std::vector<std::string> headers(std::string_view name) const = 0;
     virtual std::size_t read(void* out, std::size_t size, const Cancel& cancel,
                              Clock::time_point deadline) = 0;

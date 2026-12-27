@@ -73,6 +73,18 @@ void run() {
     auto duplicate = flac;
     duplicate.path.fid = "other_fid";
     rejected(utf8, cue_file, std::vector{flac, duplicate});
+
+    auto japanese = flac;
+    japanese.path.name = "レッド.flac";
+    require(cue::sanitize("FILE \"レッド.flac\" WAVE" + std::string(excerpt), cue_file,
+        {japanese}).files.front().source.path.fid == flac.path.fid, "canonically equivalent name did not match");
+    const auto renamed_audio = "FILE \"CDImage.flac\" WAVE" + std::string(excerpt);
+    rejected(renamed_audio, cue_file, siblings);
+    require(cue::sanitize(renamed_audio, cue_file, siblings, true).files.front().source.path.fid == flac.path.fid,
+        "explicit repair did not match the unique same-basename file");
+    rejected(renamed_audio, cue_file, std::vector{flac, duplicate}, true);
+    rejected(renamed_audio + "FILE second.mp3 MP3\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n", cue_file, siblings, true);
+    rejected("FILE \"../CDImage.flac\" WAVE" + std::string(excerpt), cue_file, siblings, true);
 }
 
 } // namespace

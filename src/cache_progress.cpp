@@ -1,6 +1,7 @@
 #include "audio_cache.h"
 #include "component.h"
 #include "cue_text.h"
+#include "music_download.h"
 
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -39,7 +40,7 @@ private:
             if (!found || path->account != drive_client().account_id()) { clear(); return; }
             source_ = found->source;
             partial_track_ = item->get_subsong_index() != 0 || library::is_iso_filename(path->name);
-            if (cue::is_cue_filename(path->name)) {
+            if (cue::is_cue_filename(source_.path.name)) {
                 const auto dependencies = music_library().cue_dependencies(source_);
                 // A multi-file CUE has no single byte axis for all of its media.
                 if (dependencies.size() != 1) { clear(); return; }
@@ -62,8 +63,16 @@ private:
             bytes += end - start;
             ranges.push_back({start, end});
         }
-        const auto value = json{{"version", 1}, {"path", item->get_path()}, {"subsong", item->get_subsong_index()},
-            {"size", source_.size}, {"bytes", bytes}, {"shared", partial_track_}, {"ranges", std::move(ranges)}}.dump();
+        const auto position = music_download().read_position(source_);
+        std::uint64_t continuous = 0;
+        for (const auto& [start, end] : resident)
+            if (start <= position && position < end) continuous = end - position;
+        json value_fields{{"version", 1}, {"path", item->get_path()}, {"subsong", item->get_subsong_index()},
+            {"size", source_.size}, {"bytes", bytes}, {"shared", partial_track_}, {"ranges", std::move(ranges)},
+            {"continuous", continuous}};
+        if (const auto next = upcoming_cache())
+            value_fields["next"] = {{"bytes", next->resident}, {"size", next->size}, {"head", next->continuous}};
+        const auto value = value_fields.dump();
         if (value == last_) return;
         std::ofstream out(temporary_, std::ios::binary | std::ios::trunc);
         out.exceptions(std::ios::badbit | std::ios::failbit);

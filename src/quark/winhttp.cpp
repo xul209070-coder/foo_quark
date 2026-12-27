@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <mutex>
+#include <unordered_map>
 
 #pragma comment(lib, "winhttp.lib")
 
@@ -100,16 +102,17 @@ using WinHandle = std::unique_ptr<void, HandleClose>;
 // request and waiting for its last callback also releases the caller's buffer.
 class WinResponse final : public Response {
 public:
-    explicit WinResponse(HINTERNET session, const Url& url, const Request& request)
+    explicit WinResponse(std::shared_ptr<void> connection, const Url& url, const Request& request,
+        DWORD security_flags, bool reused)
         : completed_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
           closed_(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
-          connection_(WinHttpConnect(session, wide(url.host).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0)) {
+          connection_(std::move(connection)), reused_(reused) {
         if (!completed_ || !closed_ || !connection_) http_error(GetLastError());
 
         auto resource = wide(url.resource);
         handle_.reset(WinHttpOpenRequest(connection_.get(), request.body.empty() ? L"GET" : L"POST",
                                          resource.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE |
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, security_flags |
                                          WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY));
         if (!handle_) http_error(GetLastError());
         DWORD disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
@@ -152,9 +155,14 @@ public:
             http_error(GetLastError());
         }
         status_ = status;
+        DWORD protocol = 0, protocol_size = sizeof(protocol);
+        if (WinHttpQueryOption(handle_.get(), WINHTTP_OPTION_HTTP_PROTOCOL_USED, &protocol, &protocol_size))
+            protocol_ = protocol & WINHTTP_PROTOCOL_FLAG_HTTP2 ? 2 : protocol == 0 ? 1 : 0;
     }
 
     unsigned status() const noexcept override { return status_; }
+    unsigned protocol() const noexcept override { return protocol_; }
+    bool reused_connection_handle() const noexcept override { return reused_; }
 
     std::vector<std::string> headers(std::string_view name) const override {
         std::vector<std::string> values;
@@ -236,13 +244,19 @@ private:
     }
 
     WinHandle completed_, closed_;
-    HttpHandle connection_, handle_;
+    std::shared_ptr<void> connection_;
+    HttpHandle handle_;
     std::atomic<DWORD> error_{0}, read_length_{0};
     unsigned status_ = 0;
+    unsigned protocol_ = 0;
+    bool reused_;
 };
 
 class WinHttp final : public Transport {
 public:
+#ifdef FOO_QUARK_LOOPBACK_TEST
+    explicit WinHttp(INTERNET_PORT loopback_port) : WinHttp() { loopback_port_ = loopback_port; }
+#endif
     WinHttp() : session_(WinHttpOpen(user_agent, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
                                       WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC)) {
         if (!session_ || !WinHttpSetTimeouts(session_.get(), 8000, 8000, 12000, 12000)) http_error(GetLastError());
@@ -253,13 +267,49 @@ public:
 
     std::unique_ptr<Response> send(const Request& request, const Cancel& cancel, Clock::time_point deadline) override {
         check_cancel(cancel);
-        auto response = std::make_unique<WinResponse>(session_.get(), parse_url(request.url), request);
+        const auto url = parse_url(request.url);
+        auto host = wide(url.host);
+        INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+        DWORD flags = WINHTTP_FLAG_SECURE;
+#ifdef FOO_QUARK_LOOPBACK_TEST
+        if (loopback_port_) {
+            host = L"127.0.0.1";
+            port = loopback_port_;
+            flags = 0;
+        }
+#endif
+        std::shared_ptr<void> connection;
+        bool reused = false;
+        const auto connect = [&] {
+            auto raw = WinHttpConnect(session_.get(), host.c_str(), port, 0);
+            if (!raw) http_error(GetLastError());
+            return std::shared_ptr<void>(raw, HttpClose{});
+        };
+        if (request.pool_connection) {
+            const std::lock_guard lock(mutex_);
+            auto hit = connections_.find(url.host);
+            if (hit != connections_.end()) {
+                connection = hit->second;
+                reused = true;
+            }
+            else {
+                if (connections_.size() >= 8) connections_.erase(connections_.begin());
+                connection = connect();
+                connections_.emplace(url.host, connection);
+            }
+        } else connection = connect();
+        auto response = std::make_unique<WinResponse>(std::move(connection), url, request, flags, reused);
         response->start(request, cancel, deadline);
         return response;
     }
 
 private:
     HttpHandle session_;
+    std::mutex mutex_;
+    std::unordered_map<std::string, std::shared_ptr<void>> connections_;
+#ifdef FOO_QUARK_LOOPBACK_TEST
+    INTERNET_PORT loopback_port_{};
+#endif
 };
 
 } // namespace
@@ -270,6 +320,10 @@ std::string Response::header(std::string_view name) const {
 }
 
 std::unique_ptr<Transport> make_winhttp() { return std::make_unique<WinHttp>(); }
+
+#ifdef FOO_QUARK_LOOPBACK_TEST
+std::unique_ptr<Transport> make_loopback_winhttp(std::uint16_t port) { return std::make_unique<WinHttp>(port); }
+#endif
 
 bool allowed_url(std::string_view url) {
     try {

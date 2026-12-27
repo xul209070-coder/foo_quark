@@ -15,6 +15,21 @@ function patchInfo(input) {
     const genre = "include(fb.ProfilePath + 'foobox\\\\script\\\\js_common\\\\Genre.js');";
     const workspace = "include(fb.ProfilePath + 'foobox\\\\script\\\\foo_quark\\\\workspace.js');";
     replace(genre, genre + '\n' + workspace);
+    replace('utils.GetAlbumArtAsync(window_id, pathitem.metadb, pathitem.artId, false, pathitem.embed, true);',
+        'utils.GetAlbumArtAsync(window_id, pathitem.metadb, pathitem.artId, false, ' +
+        'pathitem.metadb.RawPath.indexOf("quark://") === 0 ? false : pathitem.embed, true);');
+    replace('if (image_path == metadb.Path) pi.embed = true;',
+        'if (metadb.RawPath.indexOf("quark://") === 0) pi.embed = false;\n' +
+        '\t\t\telse if (image_path == metadb.Path) pi.embed = true;');
+    replace('function on_metadb_changed(handles, fromhook) {',
+        'function on_metadb_changed(handles, fromhook) {\n' +
+        '\tif (fromhook && currentMetadb && currentMetadb.RawPath.indexOf("quark://") === 0 && FooQuarkWorkspace.artworkChanged()) {\n' +
+        '\t\tif (color_bycover) get_imgCol = true;\n' +
+        '\t\tMainController.Refresh(true, currentMetadb);\n' +
+        '\t}');
+    replace('function Refresh_GetImageFinished(img) {\n\t\tcurrentImage = img;',
+        'function Refresh_GetImageFinished(img) {\n\t\tcurrentImage = img;\n' +
+        '\t\tif (currentMetadb && currentMetadb.RawPath.indexOf("quark://") === 0 && get_imgCol) getColorSchemeFromImage();');
     replace('rating: fb.TitleFormat("%rating%"),',
         'rating: fb.TitleFormat("%rating%"),\n\tquarkRating: fb.TitleFormat("%foo_quark_rating%"),');
     replace('rating = g_tfo.rating.EvalWithMetadb(currentMetadb);',

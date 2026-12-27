@@ -69,12 +69,20 @@ struct AudioCache::Impl {
     bool stopped = false;
     std::list<Block> blocks;
     std::unordered_map<BlockKey, std::list<Block>::iterator, BlockHash> lookup;
+    std::vector<library::Source> retained;
 
     void evict_until(std::size_t target) {
         while (used > target) {
-            used -= blocks.back().charge;
-            lookup.erase(blocks.back().key);
-            blocks.pop_back();
+            auto eligible = std::find_if(blocks.rbegin(), blocks.rend(), [&](const auto& block) {
+                return std::none_of(retained.begin(), retained.end(), [&](const auto& source) {
+                    return block.key.account == source.path.account && block.key.fid == source.path.fid &&
+                        block.key.size == source.size && block.key.modified == source.modified;
+                });
+            });
+            const auto victim = eligible == blocks.rend() ? std::prev(blocks.end()) : std::prev(eligible.base());
+            used -= victim->charge;
+            lookup.erase(victim->key);
+            blocks.erase(victim);
         }
     }
 
@@ -209,6 +217,14 @@ std::vector<AudioCache::ByteRange> AudioCache::resident_ranges(const library::So
     return merged;
 }
 
+std::size_t AudioCache::copy_resident(const library::Source& source, std::string_view generation,
+    std::uint64_t offset, void* buffer, std::size_t bytes) {
+    const auto within = static_cast<std::size_t>(offset % block_bytes);
+    const std::lock_guard lock(impl_->mutex);
+    return impl_->copy({source.path.account, source.path.fid, std::string(generation), source.size,
+        source.modified, offset - within}, within, buffer, (std::min)(bytes, block_bytes - within));
+}
+
 void AudioCache::set_limit_mib(std::uint32_t limit) {
     const std::lock_guard lock(impl_->mutex);
     if (impl_->stopped) return;
@@ -229,6 +245,11 @@ std::size_t AudioCache::charged_bytes() const {
 
 bool AudioCache::foreground_busy() const noexcept {
     return impl_->foreground.load() != 0;
+}
+
+void AudioCache::retain(std::vector<library::Source> sources) {
+    const std::lock_guard lock(impl_->mutex);
+    impl_->retained = std::move(sources);
 }
 
 void AudioCache::clear() {

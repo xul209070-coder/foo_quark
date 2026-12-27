@@ -1,5 +1,6 @@
 #include "playback.h"
 #include "audio_cache.h"
+#include "music_download.h"
 #include "metadata.h"
 #include "cue_text.h"
 #include "cover_preview.h"
@@ -123,7 +124,8 @@ enum Command {
     create_list = 200, rename_list, remove_list, list_up, list_down, backup, restore,
     track_up, track_down, remove_track, category, favorite, move_track, show_all, show_favorites, show_history, add_indexed,
     scan_tags, show_cover,
-    cookie_edit, cookie_check, cookie_clear, set_cache, remove_projection
+    cookie_edit, cookie_check, cookie_clear, set_cache, remove_projection, set_network_mode
+    , recover_cue
 };
 
 constexpr auto window_class = L"FooQuark.Workspace";
@@ -752,7 +754,8 @@ private:
         switch (id) {
         case local_music: if (browser_only_) close(); else switch_local(); break;
         case options: popup(options, {{cookie_edit, L"输入或更新 Cookie…"}, {cookie_check, L"检测登录状态"},
-            {cookie_clear, L"清除 Cookie"}, {set_cache, L"设置音频内存缓存…"}, {remove_projection, L"移除宿主夸克播放列表"}}); break;
+            {cookie_clear, L"清除 Cookie"}, {set_cache, L"设置音频内存缓存…"}, {set_network_mode, L"设置网络性能档位…"},
+            {remove_projection, L"移除宿主夸克播放列表"}, {recover_cue, L"补齐已解析 CUE 分轨"}}); break;
         case list_menu:
             if (browser_only_) popup(list_menu, {{backup, L"导出工作区备份…"}, {restore, L"从备份恢复…"}});
             else popup(list_menu, {{create_list, L"新建列表…"}, {rename_list, L"重命名…"}, {remove_list, L"删除列表…"},
@@ -765,7 +768,7 @@ private:
             {add_indexed, L"复制选中曲目到当前列表"}}); break;
         case cookie_edit: change_cookie(); break;
         case cookie_check:
-            run([this](abort_callback& abort) {
+            run([this](abort_callback& abort) -> std::function<void()> {
                 drive_client().check([&] { return abort.is_aborting(); });
                 return [this] { show_status(L"夸克登录有效。"); };
             }, "正在检测夸克登录");
@@ -779,6 +782,38 @@ private:
             refresh_browser();
             show_status(L"已清除 Cookie。");
             break;
+        case set_network_mode: {
+            const auto value = prompt(window_, L"网络档位：0 original / 1 music-balanced / 2 music-high", false,
+                std::to_wstring(static_cast<unsigned>(music_download().mode())));
+            if (!value) break;
+            if (value->size() != 1 || value->front() < L'0' || value->front() > L'2') {
+                show_status(L"请输入 0、1 或 2。");
+                break;
+            }
+            configure_music_download(static_cast<NetworkMode>(value->front() - L'0'));
+            show_status(L"网络档位已保存。");
+            break;
+        }
+        case recover_cue: {
+            if (!active_list_) { show_status(L"请先选择云端播放列表。"); break; }
+            run([this](abort_callback& abort) {
+                const auto recovery = music_library().cue_recovery_candidates(active_list_);
+                if (recovery.tracks.empty()) {
+                    return std::function<void()>([this, recovery] {
+                        show_status(recovery.stale_sheets ? L"没有可补入的 CUE 分轨，仍有 CUE 快照过期。" :
+                            L"当前云端歌单已经包含已解析的 CUE 分轨。");
+                    });
+                }
+                const auto refs = recovery.tracks;
+                return std::function<void()>([this, refs = std::move(refs), recovery] {
+                    const auto ids = music_library().add_entries(active_list_, refs);
+                    foobox::refresh();
+                    show_status((L"已补入 " + std::to_wstring(ids.size()) + L" 条 CUE 分轨。" +
+                        (recovery.stale_sheets ? L" 仍有 CUE 需要重试解析。" : L"")).c_str());
+                });
+            }, "正在补齐已解析 CUE 分轨");
+            break;
+        }
         case set_cache: {
             auto state = music_library().state();
             const auto value = prompt(window_, L"内存缓存上限 MiB（0 表示禁用）", false, std::to_wstring(state.cache_mib));

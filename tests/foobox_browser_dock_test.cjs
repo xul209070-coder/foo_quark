@@ -43,7 +43,7 @@ for (const scale of [1, 1.25, 1.5, 2]) {
                 return {};
             }
         },
-        on_size() { left.Move(0, 0, z(200), window.Height); },
+        on_size() { throw new Error('The legacy splitter must not write these rectangles'); },
         on_paint() {}, on_mouse_move() {}, on_mouse_lbtn_down() {},
         on_notify_data() {}, on_colours_changed() {}, on_font_changed() {}
     });
@@ -89,6 +89,15 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     ctx.on_size();
     run();
     verify();
+
+    for (let i = 0; i < 120; ++i) {
+        window.Width = z(560 + (i * 53) % 1090);
+        window.Height = z(140 + (i * 37) % 670);
+        ctx.on_size();
+        run();
+        verify();
+        assert.ok(left.Width >= 0 && right.Width >= 0);
+    }
     failOnce = true;
     ctx.on_size();
     run();
@@ -103,6 +112,31 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     ctx.on_size();
     ctx.on_script_unload();
     assert.equal(timers.size, 0);
+    assert.equal(calls.at(-1)[0], 'hide_browser');
+}
+
+{
+    const timers = new Map();
+    let serial = 0;
+    const z = value => Math.round(value * 1.5);
+    const left = {X:0,Y:0,Width:z(300),Height:z(500),Move(x,y,w,h){Object.assign(this,{X:x,Y:y,Width:w,Height:h});}};
+    const right = {X:z(302),Y:0,Width:z(600),Height:z(500),Move(x,y,w,h){Object.assign(this,{X:x,Y:y,Width:w,Height:h});}};
+    const calls = [];
+    const context = vm.createContext({
+        z,leftratio:.3,PLeft:left,PRight:right,g_color_background:0xffeee,
+        FontTypeDUI:{playlists:1},ColorTypeDUI:{},RGB:(r,g,b)=>(r<<16)|(g<<8)|b,
+        window:{Width:z(902),Height:z(500),ID:7,GetPanel(){throw new Error('Nested splitter has no manager panel');},
+            SetTimeout(cb){timers.set(++serial,cb);return serial;},ClearTimeout(id){timers.delete(id);},
+            Repaint(){},NotifyOthers(){},GetFontDUI(){return {Name:'Segoe UI',Size:12};},GetColourDUI(){return 0xffeeeeee;}},
+        FooQuarkWorkspace:{enabled:true,command(name){calls.push(name);return {}; }},
+        on_size(){},on_paint(){},on_mouse_move(){},on_mouse_lbtn_down(){},on_notify_data(){},
+        on_colours_changed(){},on_font_changed(){}
+    });
+    vm.runInContext(script,context);
+    context.on_size();
+    for(const cb of timers.values())cb();
+    assert.ok(left.Width>=0 && right.Width>=0);
+    assert.equal(calls.includes('dock_browser'),false);
 }
 
 console.log('foobox dock resize, temporary collapse, recovery and palette passed at 100/125/150/200% logical scale');

@@ -376,14 +376,22 @@ struct Client::Impl {
     }
 
     std::unique_ptr<Response> original(const std::string& generation, std::string url, std::uint64_t start,
-                                       std::uint64_t end, bool& resign, const Cancel& cancel) {
+                                       std::uint64_t end, bool& resign, const Cancel& cancel, bool pool) {
         cooldown();
         const auto cred = use(generation);
         Request req{std::move(url), {{"Cookie", cred.cookie}, {"Referer", "https://pan.quark.cn"}, {"Accept-Encoding", "identity"},
-                                    {"Range", "bytes=" + std::to_string(start) + '-' + std::to_string(end)}}, {}};
+                                    {"Range", "bytes=" + std::to_string(start) + '-' + std::to_string(end)}}, {}, pool};
         for (unsigned redirects = 0;; ++redirects) {
             if (!detail::allowed_url(req.url)) throw Error(ErrorKind::host);
+            ++requests;
+            const auto length = end - start + 1;
+            if (length <= 512 * 1024) ++small;
+            else if (length <= 2 * 1024 * 1024) ++medium;
+            else ++large;
             auto reply = transport->send(req, cancel, Clock::now() + 12s);
+            if (reply->reused_connection_handle()) ++handle_reuse;
+            if (reply->protocol() == 2) ++http2;
+            else if (reply->protocol() == 1) ++http1;
             const auto code = reply->status();
             if (code >= 300 && code < 400) {
                 const auto locations = reply->headers("Location");
@@ -401,18 +409,28 @@ struct Client::Impl {
     std::unique_ptr<Transport> transport;
     std::mutex rate_mutex, auth_mutex;
     std::atomic<std::uint64_t> epoch{0};
+    std::atomic_uint64_t bytes{}, requests{}, small{}, medium{}, large{}, http2{}, http1{}, handle_reuse{};
     Clock::time_point until{};
 };
 
 struct Reader::Impl {
-    Impl(std::shared_ptr<Client::Impl> client, Source source, std::string generation, std::uint64_t epoch)
-        : client(std::move(client)), source(std::move(source)), generation(std::move(generation)), epoch(epoch) {}
+    struct Identity {
+        std::timed_mutex mutex;
+        std::string signature, etag;
+    };
+
+    Impl(std::shared_ptr<Client::Impl> client, Source source, std::string generation, std::uint64_t epoch,
+        std::uint64_t window)
+        : client(std::move(client)), source(std::move(source)), generation(std::move(generation)),
+          epoch(epoch), window(window ? window : range_window) {}
 
     std::shared_ptr<Client::Impl> client;
     Source source;
     std::string generation, signature, etag;
     std::unique_ptr<Response> range;
     std::uint64_t epoch, next = 0, end = 0;
+    std::uint64_t window;
+    std::shared_ptr<Identity> shared;
     std::optional<std::uint64_t> window_end;
     unsigned short_responses = 0;
     bool denied = false;
@@ -424,6 +442,11 @@ Client::Client(std::filesystem::path dir, std::unique_ptr<Transport> transport)
     : impl_(std::make_shared<Impl>(std::move(dir), std::move(transport))) {}
 
 Client::~Client() = default;
+
+TransferStats Client::transfer_stats() const {
+    return {impl_->bytes, impl_->requests, impl_->small, impl_->medium, impl_->large, impl_->http2, impl_->http1,
+        impl_->handle_reuse};
+}
 
 std::string Client::account_id() const { return "default"; }
 
@@ -493,11 +516,20 @@ std::vector<File> Client::list(std::string_view parent, const Cancel& cancel) {
     throw Error(ErrorKind::large);
 }
 
-std::unique_ptr<Reader> Client::open(Source source) {
+std::unique_ptr<Reader> Client::open(Source source, std::uint64_t window) {
     if (!valid_id(source.id) || !source.size) throw Error(ErrorKind::invalid);
     const std::lock_guard lock(impl_->auth_mutex);
     auto generation = impl_->use().generation;
-    return std::unique_ptr<Reader>(new Reader(std::make_unique<Reader::Impl>(impl_, std::move(source), std::move(generation), impl_->epoch.load())));
+    auto state = std::make_unique<Reader::Impl>(impl_, std::move(source), std::move(generation), impl_->epoch.load(), window);
+    if (window) state->shared = std::make_shared<Reader::Impl::Identity>();
+    return std::unique_ptr<Reader>(new Reader(std::move(state)));
+}
+
+std::unique_ptr<Reader> Reader::fork(std::uint64_t window) const {
+    check_active();
+    auto state = std::make_unique<Impl>(impl_->client, impl_->source, impl_->generation, impl_->epoch, window);
+    state->shared = impl_->shared;
+    return std::unique_ptr<Reader>(new Reader(std::move(state)));
 }
 
 Reader::Reader(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -535,14 +567,32 @@ std::size_t Reader::read_at(std::uint64_t offset, void* out, std::size_t size, c
             bool resign = false;
             try {
                 if (!reader.range) {
-                    if (reader.signature.empty()) reader.signature = reader.client->resolve(reader.source.id, reader.generation, aborted);
+                    if (reader.signature.empty()) {
+                        if (reader.shared) {
+                            std::unique_lock lock(reader.shared->mutex, std::defer_lock);
+                            while (!lock.try_lock_for(25ms)) check_cancel(aborted);
+                            check_cancel(aborted);
+                            if (reader.shared->signature.empty())
+                                reader.shared->signature = reader.client->resolve(reader.source.id, reader.generation, aborted);
+                            reader.signature = reader.shared->signature;
+                        } else reader.signature = reader.client->resolve(reader.source.id, reader.generation, aborted);
+                    }
                     if (!reader.window_end || *reader.window_end < reader.next) {
-                        reader.window_end = reader.next + (std::min)(reader.source.size - reader.next, range_window) - 1;
+                        reader.window_end = reader.next + (std::min)(reader.source.size - reader.next, reader.window) - 1;
                     }
                     auto response = reader.client->original(reader.generation, reader.signature, reader.next, *reader.window_end,
-                                                            resign, aborted);
+                                                            resign, aborted, !!reader.shared);
                     reader.end = response_end(*response, reader.next, *reader.window_end, reader.source.size);
                     const auto etag = response->header("ETag");
+                    if (reader.shared) {
+                        // Parallel responses must agree on a strong origin validator.
+                        const std::lock_guard lock(reader.shared->mutex);
+                        if (etag.size() <= 2 || etag.front() != '"' || etag.back() != '"' ||
+                            !std::all_of(etag.begin(), etag.end(), [](char ch) { return ch >= '!' && ch <= '~'; }))
+                            throw Error(reader.shared->etag.empty() ? ErrorKind::range : ErrorKind::changed);
+                        if (reader.shared->etag.empty()) reader.shared->etag = etag;
+                        else if (reader.shared->etag != etag) throw Error(ErrorKind::changed);
+                    }
                     if (!reader.etag.empty() && !etag.empty() && etag != reader.etag) throw Error(ErrorKind::changed);
                     if (reader.etag.empty() && etag.size() > 2 && etag.front() == '"' && etag.back() == '"' &&
                         std::all_of(etag.begin(), etag.end(), [](char ch) { return ch >= '!' && ch <= '~'; })) {
@@ -552,6 +602,7 @@ std::size_t Reader::read_at(std::uint64_t offset, void* out, std::size_t size, c
                 }
                 const auto wanted = static_cast<std::size_t>((std::min)(reader.end + 1 - reader.next, static_cast<std::uint64_t>(count - written)));
                 const auto amount = reader.range->read(bytes + written, wanted, aborted, Clock::now() + 20s);
+                reader.client->bytes += amount;
                 if (!amount) throw Error(ErrorKind::network);
                 if (amount > wanted) throw Error(ErrorKind::range);
                 written += amount;
@@ -564,6 +615,10 @@ std::size_t Reader::read_at(std::uint64_t offset, void* out, std::size_t size, c
                 reader.range.reset();
                 if (resign && !renewed) {
                     renewed = true;
+                    if (reader.shared) {
+                        const std::lock_guard lock(reader.shared->mutex);
+                        if (reader.shared->signature == reader.signature) reader.shared->signature.clear();
+                    }
                     reader.signature.clear();
                     continue;
                 }

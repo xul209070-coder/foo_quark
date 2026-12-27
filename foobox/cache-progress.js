@@ -84,6 +84,9 @@ var FooQuarkCacheProgress = null;
 function FooQuarkCacheTip(time) {
     if (!FooQuarkCacheProgress) return TimeFmt(time);
     var data = FooQuarkCacheProgress;
-    return TimeFmt(time) + (data.shared ? "  ·  分轨共享源文件缓存 " : "  ·  文件字节缓存 ") +
-        (100 * data.bytes / data.size).toFixed(0) + "%";
+    var current = data.bytes >= data.size ? "整文件已缓存" : (100 * data.bytes / data.size).toFixed(0) + "%";
+    var next = data.next && data.next.size > 0
+        ? "  ·  下一首 " + (data.next.bytes >= data.next.size ? "已缓存" :
+            (100 * data.next.bytes / data.next.size).toFixed(0) + "%") : "";
+    return TimeFmt(time) + (data.shared ? "  ·  分轨共享源文件缓存 " : "  ·  文件字节缓存 ") + current + next;
 }

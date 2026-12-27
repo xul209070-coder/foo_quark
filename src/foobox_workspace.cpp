@@ -1,11 +1,17 @@
 #include "foobox_workspace.h"
 #include "browser_panel.h"
+#include "cue_repair.h"
+#include "external_cover.h"
 #include "metadata.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
+#include <map>
+#include <numeric>
+#include <tuple>
 #include <unordered_set>
 
 namespace foo_quark::foobox {
@@ -90,9 +96,63 @@ void update_items(playlist_manager_v5& manager, t_size index, const std::vector<
         for (t_size row = prefix; row < remove_end; ++row) remove.set(row, true);
         if (!manager.playlist_remove_items(index, remove)) throw std::runtime_error("无法更新已锁定的夸克播放列表。");
     }
-    if (inserted.size() && manager.playlist_insert_items(index, prefix, inserted, pfc::bit_array_false()) == pfc_infinite) {
-        throw std::runtime_error("无法更新已锁定的夸克播放列表。");
+    // Keep the batches bounded and confirm each insert. Some host add paths can
+    // report a position while filtering all of the requested handles.
+    for (t_size start = 0; start < inserted.size();) {
+        metadb_handle_list batch;
+        for (t_size end = (std::min)(inserted.size(), start + 256); start < end; ++start)
+            batch.add_item(inserted[start]);
+        const auto before = manager.playlist_get_item_count(index);
+        const auto position = prefix + start - batch.size();
+        if (manager.playlist_insert_items(index, position, batch, pfc::bit_array_false()) == pfc_infinite ||
+            manager.playlist_get_item_count(index) != before + batch.size()) {
+            throw std::runtime_error("宿主未完整接收夸克曲目，已保留 SQLite 歌单。");
+        }
     }
+}
+
+void reorder_albums(playlist_manager_v5& manager, t_size index) {
+    metadb_handle_list items;
+    manager.playlist_get_all_items(index, items);
+    using SortKey = std::tuple<t_size, unsigned, unsigned>;
+    std::vector<SortKey> keys;
+    keys.reserve(items.size());
+    std::map<std::tuple<bool, std::string, std::string>, t_size> albums;
+    for (t_size i = 0; i < items.size(); ++i) {
+        file_info_impl info;
+        items[i]->get_info(info);
+        const auto tag = [&](const char* name) -> std::string_view {
+            const char* value = info.meta_get(name, 0);
+            return value ? std::string_view(value) : std::string_view{};
+        };
+        const auto number = [&](const char* name, unsigned fallback) {
+            const auto text = tag(name);
+            if (text.empty()) return fallback;
+            unsigned value = 0;
+            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+            return parsed.ec == std::errc{} && value ? value : fallback;
+        };
+        auto artist = tag("album artist");
+        if (artist.empty()) artist = tag("albumartist");
+        const std::string_view path = items[i]->get_path();
+        const bool cue_without_album_artist = artist.empty() && path.ends_with("/audio.qcue");
+        if (cue_without_album_artist) artist = path;
+        else if (artist.empty()) artist = tag("artist");
+        const auto album = tag("album");
+        auto group = i;
+        if (cue_without_album_artist || !album.empty())
+            group = albums.try_emplace({cue_without_album_artist, std::string(artist),
+                cue_without_album_artist ? std::string{} : std::string(album)}, i).first->second;
+        keys.emplace_back(group, number("discnumber", 1),
+            number("tracknumber", items[i]->get_subsong_index() ? items[i]->get_subsong_index() : UINT_MAX));
+    }
+    std::vector<t_size> order(items.size());
+    std::iota(order.begin(), order.end(), t_size{0});
+    std::stable_sort(order.begin(), order.end(), [&](t_size a, t_size b) { return keys[a] < keys[b]; });
+    if (std::is_sorted(order.begin(), order.end())) return;
+    manager.playlist_undo_backup(index);
+    if (!manager.playlist_reorder_items(index, order.data(), order.size()))
+        throw std::runtime_error("无法调整已锁定的夸克播放列表。");
 }
 
 void restore_cached_tags(const std::vector<PlaylistProjection>& lists) {
@@ -108,27 +168,40 @@ void restore_cached_tags(const std::vector<PlaylistProjection>& lists) {
             metadb_handle_ptr handle;
             metadb::get()->handle_create(handle, make_playable_location(uri.c_str(), entry.subsong));
             file_info_impl info;
+            auto stats = handle->get_filestats();
             auto snapshot = snapshots.find(uri);
-            if (snapshot == snapshots.end())
-                snapshot = snapshots.emplace(uri, music_library().scan_snapshot(track.source)).first;
+            if (snapshot == snapshots.end()) {
+                auto saved = music_library().scan_snapshot(track.source);
+                if (saved) metadata::complete_cue_catalog(*saved);
+                snapshot = snapshots.emplace(uri, std::move(saved)).first;
+            }
             if (snapshot->second) {
                 const auto& tracks = snapshot->second->tracks;
                 const auto found = std::find_if(tracks.begin(), tracks.end(), [&](const auto& scanned) {
                     return scanned.subsong == entry.subsong;
                 });
                 if (found != tracks.end()) {
-                    metadata::restore_info(*found, info);
-                    hints->add_hint_forced(handle, info, filestats_invalid, true);
+                    if (!handle->get_info(info)) metadata::restore_info(*found, info);
+                    else metadata::merge_saved_tags(*found, info, uri.ends_with(".qcue"));
+                    if (uri.ends_with(".qcue")) info.info_remove("referenced_file");
+                    try {
+                        stats = filesystem::g_get_stats2(uri.c_str(), stats2_legacy, fb2k::noAbort).to_legacy();
+                    } catch (const exception_io&) {}
+                    hints->add_hint_forced(handle, info, stats, true);
                     continue;
                 }
             }
             handle->get_info(info);
-            if (info.meta_exists("title")) continue;
+            const bool cleaned = uri.ends_with(".qcue") && info.info_remove("referenced_file");
+            if (info.meta_exists("title")) {
+                if (cleaned) hints->add_hint_forced(handle, info, stats, false);
+                continue;
+            }
             if (!track.metadata.title.empty()) info.meta_set("title", track.metadata.title.c_str());
             else info.meta_set("title", track.source.path.name.c_str());
             if (!track.metadata.artist.empty()) info.meta_set("artist", track.metadata.artist.c_str());
             if (!track.metadata.album.empty()) info.meta_set("album", track.metadata.album.c_str());
-            hints->add_hint_forced(handle, info, filestats_invalid, false);
+            hints->add_hint_forced(handle, info, stats, false);
         }
     }
     hints->on_done();
@@ -153,8 +226,11 @@ public:
     void start() {
         if (!enabled()) return;
         active_ = true;
-        refresh();
-        restore_cached_tags(baseline_);
+        try {
+            restore_cached_tags(music_library().playlist_projection());
+            refresh();
+        }
+        catch (...) { active_ = false; throw; }
     }
 
     void stop() {
@@ -249,6 +325,7 @@ public:
             manager->playlist_get_name(index, name);
             if (list.name != name.c_str()) manager->playlist_rename(index, list.name.c_str(), pfc_infinite);
             update_items(*manager, index, list.tracks);
+
         }
         hosts = host_lists(*manager);
         std::vector<t_size> cloud_indices;
@@ -316,6 +393,23 @@ public:
                 const library::TrackRef track{ref->account, ref->fid, request.at("subsong").get<std::uint32_t>()};
                 music_library().set_rating(track, request.at("stars").get<unsigned>());
                 metadb_io::get()->dispatch_refresh(handle_for(track));
+            } else if (op == "cover_scan" || op == "cover_refresh" || op == "repair_cue" || op == "repair_catalog") {
+                const auto guid = request.at("guid").get<std::string>();
+                selection = resolve(guid);
+                if (op == "repair_cue") repair_whole_cues(selection, request.at("fids").get<std::vector<std::string>>());
+                else if (op == "repair_catalog") metadata::repair_playlist_catalog(selection);
+                else {
+                    const auto hit = std::find_if(hosts_.begin(), hosts_.end(), [&](const auto& host) { return host.guid == guid; });
+                    metadb_handle_list selected;
+                    playlist_manager::get()->playlist_get_selected_items(hit->index, selected);
+                    artwork::scan_playlist(hit->index, op == "cover_refresh", selected);
+                }
+            } else if (op == "sort_album") {
+                const auto guid = request.at("guid").get<std::string>();
+                selection = resolve(guid);
+                const auto hit = std::find_if(hosts_.begin(), hosts_.end(), [&](const auto& host) { return host.guid == guid; });
+                reorder_albums(*playlist_manager_v5::get(), hit->index);
+                flush();
             } else {
                 auto edited = baseline_;
                 if (op == "create") {

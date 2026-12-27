@@ -122,6 +122,12 @@ struct CoverAsset {
     std::vector<std::uint8_t> bytes;
 };
 
+struct CueRecovery {
+    std::vector<TrackRef> tracks;
+    std::size_t valid_sheets = 0;
+    std::size_t stale_sheets = 0;
+};
+
 class Library {
 public:
     explicit Library(const std::filesystem::path& path);
@@ -155,6 +161,7 @@ public:
     std::optional<Source> cue_source(std::string_view account, std::string_view cue_fid,
         std::string_view basename) const;
     std::vector<Source> cue_dependencies(const Source& cue) const;
+    CueRecovery cue_recovery_candidates(Id playlist) const;
     void set_metadata(std::string_view account, std::string_view fid, const Metadata& metadata);
     void set_tags(const TrackRef& track, const Metadata& metadata);
     bool save_scan(const ScanSnapshot& snapshot);
